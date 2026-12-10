@@ -6,12 +6,11 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { App } from '@/App';
 import { decimateSeries } from '@/domain/metrics';
-import { checkFrameOrder, initFrameOrder, retireSession } from '@/domain/ordering';
-import type { CommandResult, DashboardCommand, TelemetryFrame } from '@/domain/telemetry';
+import { applyLifecycle, checkFrame, initLifecycle } from '@/domain/ordering';
+import type { TelemetryFrame } from '@/domain/telemetry';
 import { ScenarioPlayer } from '@/simulation/scenarioPlayer';
-import { dashboardReducer, initDashboardState, type DashboardState, type QueueItem } from '@/state/dashboardReducer';
+import { type QueueItem } from '@/state/dashboardReducer';
 import { isSafetyRelevantChange, TelemetryProvider } from '@/state/TelemetryProvider';
-import { AdapterBase } from '@/transport/AdapterBase';
 import { readUiConfig } from '@/transport/config';
 import { MockTelemetryAdapter } from '@/transport/MockTelemetryAdapter';
 import { Dashboard } from '@/ui/Dashboard';
@@ -20,34 +19,18 @@ import { LatencyCharts } from '@/ui/panels/LatencyCharts';
 import { RecoveryControls } from '@/ui/panels/RecoveryControls';
 import { INITIAL_TIMING } from '@/domain/constants';
 import { makeFrame } from '../helpers/frames';
+import { authorize, batch, close, fItem, liveState, open, ScriptedAdapter as BaseScriptedAdapter } from '../helpers/lifecycle';
 
 const normal = (seq: number, tMs: number, sessionId = 's1') => makeFrame({ seq, tMs, sessionId });
 const safeStop = (seq: number, tMs: number, sessionId = 's1') =>
   makeFrame({ seq, tMs, sessionId, supervisor: { state: 'SAFE_STOP', sinceMs: tMs, reason: 'AI heartbeat missing', activeRule: 'R5' } });
-const frameItem = (frame: TelemetryFrame, receivedAtMs = 0): QueueItem => ({ kind: 'frame', frame, receivedAtMs });
-const batch = (s: DashboardState, ...items: QueueItem[]) => dashboardReducer(s, { type: 'BATCH', items });
-const connected = () => dashboardReducer(initDashboardState('mock'), { type: 'STATUS', status: 'connected' });
+// D02: frames carry their connection id; sessions are authorized by lifecycle events only.
+const frameItem = (frame: TelemetryFrame, receivedAtMs = 0, connectionId = 1): QueueItem => fItem(frame, connectionId, receivedAtMs);
+const connected = (sessionId = 's1') => liveState(sessionId);
 
-/** Adapter whose input the test controls. */
-class ScriptedAdapter extends AdapterBase {
-  readonly source = 'qnx' as const;
-  readonly commands: DashboardCommand[] = [];
-  resolveWith: CommandResult = { ok: true };
-  connect(): void {
-    this.setStatus('connected');
-  }
-  disconnect(): void {
-    this.setStatus('idle');
-  }
-  sendCommand(cmd: DashboardCommand): Promise<CommandResult> {
-    this.commands.push(cmd);
-    return Promise.resolve(this.resolveWith);
-  }
-  push(raw: unknown): boolean {
-    return this.ingestFrame(raw);
-  }
-  status_(s: 'lost' | 'connected' | 'error'): void {
-    this.setStatus(s);
+class ScriptedAdapter extends BaseScriptedAdapter {
+  constructor() {
+    super({ sessionId: 's1' });
   }
 }
 
@@ -88,47 +71,61 @@ describe('SB-001 out-of-order and duplicate telemetry', () => {
     expect(s.events.filter((e) => e.message.includes('out-of-order')).length).toBe(1);
   });
 
-  it('accepts a new session that restarts seq and time, and retires the old one', () => {
-    let s = batch(connected(), frameItem(normal(1, 50, 'a')), frameItem(safeStop(9, 450, 'a')));
+  // D01 accepted any unseen session id here; that was defect SB-007. D02: a new session
+  // starts only when the adapter authorizes it, and the old session is then rejected.
+  it('a new session authorized by the adapter restarts seq and time; the old session is rejected', () => {
+    let s = batch(connected('a'), frameItem(normal(1, 50, 'a')), frameItem(safeStop(9, 450, 'a')));
+    s = authorize(s, 1, 'b', 'restart');
     s = batch(s, frameItem(normal(1, 50, 'b')));
     expect(s.latest?.sessionId).toBe('b');
     expect(s.latest?.supervisor.state).toBe('NORMAL');
     expect(s.history.map((h) => h.tMs)).toEqual([50]); // history is per session
-    s = batch(s, frameItem(safeStop(12, 600, 'a'))); // late frame from the retired session
+    s = batch(s, frameItem(safeStop(12, 600, 'a'))); // late frame from the replaced session
     expect(s.latest?.sessionId).toBe('b');
-    expect(s.rejectedFrames['retired-session']).toBe(1);
+    expect(s.rejectedFrames['unauthorized-session']).toBe(1);
   });
 
-  it('explicit reset retires the current session; frames from it are rejected afterwards', () => {
-    let s = batch(connected(), frameItem(safeStop(9, 450, 'a')));
-    s = dashboardReducer(s, { type: 'RESET' });
+  // D01 used a reducer RESET action. D02: reset is a lifecycle transition authorized by the adapter.
+  it('an authorized reset session rejects frames of the previous session', () => {
+    let s = batch(connected('a'), frameItem(safeStop(9, 450, 'a')));
+    s = authorize(s, 1, 'b', 'reset');
     s = batch(s, frameItem(normal(10, 500, 'a')));
-    expect(s.latest).toBeNull();
+    expect(s.latest?.sessionId).toBe('a'); // historical only
+    expect(s.health).not.toBe('live');
+    expect(s.rejectedFrames['unauthorized-session']).toBe(1);
     s = batch(s, frameItem(normal(1, 50, 'b')));
     expect(s.latest?.sessionId).toBe('b');
+    expect(s.health).toBe('live');
   });
 
   it('reconnect keeps same-session ordering (a stale frame after reconnect is still rejected)', () => {
     let s = batch(connected(), frameItem(safeStop(9, 450)));
-    s = dashboardReducer(s, { type: 'STATUS', status: 'lost' });
-    s = dashboardReducer(s, { type: 'STATUS', status: 'connected' });
-    s = batch(s, frameItem(normal(2, 100)));
+    s = close(s, 1, 'lost');
+    s = authorize(open(s, 2), 2, 's1');
+    s = batch(s, frameItem(normal(2, 100), 0, 2));
     expect(s.latest?.supervisor.state).toBe('SAFE_STOP');
-    s = batch(s, frameItem(normal(10, 500)));
+    s = batch(s, frameItem(normal(10, 500), 0, 2));
     expect(s.latest?.seq).toBe(10);
   });
 
-  it('pure ordering policy', () => {
-    let o = initFrameOrder();
-    const a = checkFrameOrder(o, normal(1, 50, 'x'));
+  // Was the D01 pure ordering-policy test; rewritten for the D02 policy.
+  it('pure lifecycle policy', () => {
+    let o = initLifecycle();
+    expect(checkFrame(o, normal(1, 50, 'x'), 1, 'mock')).toMatchObject({ accept: false, reason: 'obsolete-connection' });
+    const opened = applyLifecycle(o, { type: 'connected', connectionId: 1 });
+    if (opened.kind !== 'opened') throw new Error('expected opened');
+    o = opened.next;
+    expect(checkFrame(o, normal(1, 50, 'x'), 1, 'mock')).toMatchObject({ accept: false, reason: 'unauthorized-session' });
+    const auth = applyLifecycle(o, { type: 'session', connectionId: 1, sessionId: 'x', reason: 'initial' });
+    if (auth.kind !== 'authorized') throw new Error('expected authorized');
+    o = auth.next;
+    const a = checkFrame(o, normal(1, 50, 'x'), 1, 'mock');
     expect(a.accept).toBe(true);
     if (a.accept) o = a.next;
-    expect(checkFrameOrder(o, normal(1, 50, 'x'))).toMatchObject({ accept: false, reason: 'duplicate' });
-    o = retireSession(o);
-    expect(checkFrameOrder(o, normal(2, 100, 'x'))).toMatchObject({ accept: false, reason: 'retired-session' });
-    expect(checkFrameOrder(o, normal(1, 0, 'y')).accept).toBe(true);
+    expect(checkFrame(o, normal(1, 50, 'x'), 1, 'mock')).toMatchObject({ accept: false, reason: 'duplicate' });
+    expect(checkFrame(o, normal(2, 100, 'y'), 1, 'mock')).toMatchObject({ accept: false, reason: 'unauthorized-session' });
+    expect(checkFrame(o, normal(2, 100, 'x'), 1, 'qnx')).toMatchObject({ accept: false, reason: 'source-mismatch' });
   });
-
   it('end to end: the UI keeps showing SAFE STOP when a stale NORMAL frame arrives', () => {
     vi.useFakeTimers();
     const adapter = new ScriptedAdapter();
