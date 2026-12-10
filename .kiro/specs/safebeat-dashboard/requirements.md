@@ -111,7 +111,7 @@ DR12.3 Selection by `VITE_TELEMETRY_SOURCE=mock|qnx`, default `mock`.
 DR12.4 A `QnxTelemetryAdapter` stub shall compile and report "not implemented" without breaking mock mode.
 DR12.5 Inbound frames shall be runtime-validated. Invalid frames are dropped, counted and surfaced.
 DR12.6 The contract shall be marked PROVISIONAL in code and docs.
-DR12.8 Each frame carries a `sessionId` (1 to 64 characters). Producers must start a new session id on restart or intentional reset.
+DR12.8 Each frame carries a `sessionId` (1 to 64 characters) and a `source` that must match the connected adapter's source. A frame never authorizes its own session (D02, see DR14).
 DR12.7 The browser shall not use raw TCP. A bridge (for example WebSocket) between the team's metrics source and the browser is required for real integration and is outside our scope.
 
 ## DR13 Telemetry health (D01 SB-002)
@@ -119,7 +119,45 @@ DR13.1 The dashboard shall show connection status, telemetry health and the repo
 DR13.2 Health is LIVE only while connected with an accepted frame received within the freshness limit (`VITE_TELEMETRY_STALE_MS`, default 500 ms, range 100 to 60000). Rejected (out-of-order) frames do not refresh freshness.
 DR13.3 When health is not LIVE, a banner shall say that values are last known, not current, and that the current supervisor state is unknown. It shall show the time since the last valid frame and its scenario time. Data panels shall be tagged LAST KNOWN, and the supervisor panel shall show the state as "Last reported" without the live state styling.
 DR13.4 The dashboard shall never synthesise a supervisor state (in particular not SAFE STOP) because telemetry is missing. It remains an observer.
-DR13.5 Reconnect followed by a fresh accepted frame returns health to LIVE.
+DR13.5 Reconnect followed by a fresh accepted frame returns health to LIVE. Reconnect alone never does: until a frame is accepted on the new connection, health is NO DATA (no earlier value) or STALE (earlier values shown as last known) (D02 SB-008).
+
+## DR14 Telemetry and command lifecycle (D02)
+The session and handshake semantics below are PROVISIONAL dashboard-side contracts. The real QNX bridge handshake must be agreed with the team.
+
+### Adapter lifecycle
+DR14.1 An adapter reports its lifecycle through ordered lifecycle events: `connecting`, `connected`, `session` (authorize a producer session) and `disconnected` (`idle`, `lost` or `error`). Every event, frame and safety event carries the adapter's `connectionId`, which strictly increases for each new connection of that adapter.
+DR14.2 Only a `session` lifecycle event on the current, open connection authorizes a producer session. Ordinary telemetry frames never authorize, change or reset a session (SB-007).
+DR14.3 A frame is accepted only if: the connection it arrived on is the current open connection; its `sessionId` equals the authorized session; its `source` matches the adapter; and within that session its `seq` is strictly greater and its `tMs` not lower than the last accepted frame. Otherwise it is rejected as `obsolete-connection`, `unauthorized-session`, `source-mismatch`, `duplicate`, `out-of-order` or `time-regression`.
+DR14.4 A new connection starts with no authorized session. If the adapter re-authorizes the same session id, ordering and history continue; a different id starts a new ordering window and timing history. Re-authorizing the current session again is a no-op (duplicate notification).
+DR14.5 Lifecycle events for an older or already-closed connection are ignored. Duplicate `connected` and `disconnected` notifications are ignored.
+DR14.6 Replacing the adapter (or unmounting) creates a new provider binding. Callbacks, frames, events and acknowledgements from an earlier binding are dropped.
+DR14.7 Session metadata is bounded: only the current connection, current authorized session and its ordering position are kept. Old session ids are not remembered and are never re-accepted automatically, because nothing is accepted without authorization.
+
+### Freshness
+DR14.8 Freshness is set only by an accepted frame and is tied to that frame's connection. Closing or replacing the connection invalidates it immediately. A rejected, malformed or obsolete frame never refreshes it. Receipt timestamps come from a monotonic clock and never decrease.
+
+### Commands
+DR14.9 Command acknowledgement never blocks telemetry ingestion or publication. Urgent safety changes are published immediately and routine telemetry keeps flowing while any command is pending.
+DR14.10 Each command gets a unique request id and is bound to the binding, connection and session at issue time. Outcomes are `accepted`, `rejected`, `timed-out` (no acknowledgement within COMMAND_ACK_TIMEOUT_MS, default 5000 ms) or `unknown` (connection closed or session replaced before acknowledgement). Timed-out and unknown commands are never retried automatically. Late acknowledgements are ignored and logged.
+DR14.11 Reset is a requested lifecycle transition. Its acknowledgement does not clear the display. The display changes only when the adapter authorizes the new session and its frames arrive; an operator reset (`reason: 'reset'`) also clears the event log of the old session.
+DR14.12 Command availability, enforced synchronously in the provider (not only by disabled buttons):
+- Inject fault and Clear faults: telemetry LIVE; no reset, recovery or clear pending; not the same command already pending.
+- Recover: telemetry LIVE and the current (not historical) reported state is SAFE STOP; no other command pending.
+- Reset scenario (mock control): connection open; no other command pending.
+- Disconnected or unavailable: no command.
+Blocked attempts are not sent and not logged. The adapter and the real supervisor remain authoritative and may still reject.
+
+### Invariants (checked by model-based tests)
+I1 Only an authorized session updates authoritative data (latest frame, history, freshness).
+I2 Only frames from the current connection establish freshness; LIVE implies a frame accepted on the current open connection, in the authorized session, within the freshness limit.
+I3 A rejected frame does not change supervisor state, history or freshness.
+I4 Command acknowledgement cannot block telemetry observation.
+I5 Historical supervisor data cannot authorize recovery.
+I6 No command stays pending longer than its acknowledgement timeout.
+I7 Old callbacks and acknowledgements cannot alter a newer lifecycle.
+I8 Memory, queues, command tracking and session metadata stay bounded.
+I9 The dashboard never invents a supervisor state; every displayed state comes from an accepted frame.
+I10 Existing mock scenarios and accepted mandatory features keep working.
 
 ## Non-functional requirements
 N1 Determinism: the same seed and tick sequence produce identical frames.

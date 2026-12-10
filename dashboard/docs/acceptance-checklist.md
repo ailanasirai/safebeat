@@ -1,4 +1,4 @@
-# Acceptance checklist (P01 to P05, plus D01)
+# Acceptance checklist (P01 to P05, plus D01 and D02)
 
 This checklist maps each requirement in `.kiro/specs/safebeat-dashboard/requirements.md` to its evidence.
 
@@ -6,6 +6,7 @@ This checklist maps each requirement in `.kiro/specs/safebeat-dashboard/requirem
 - **Comp** means `tests/component/panels.test.tsx`.
 - **Scen** means `tests/scenarios/dashboard.test.tsx`, which runs the real mock adapter with fake timers.
 - **Reg** means `tests/regression/d01.test.tsx` and `tests/regression/contrast.test.ts`, the D01 regressions.
+- **D02** means `tests/regression/d02.test.tsx` (mandatory SB-007/008/009 cases). **Model** means `tests/regression/d02-model.test.ts` (600 seeds x 400 reducer steps) and `tests/regression/d02-commands-model.test.tsx` (100 seeds x 120 provider steps). **Lifecycle** means `scripts/lifecycle-check.mjs` in a real browser.
 - **Arch** means `tests/architecture/layers.test.ts`.
 - **Browser** means `scripts/browser-acceptance.mjs` in headless Chrome against the production build. Its output is `docs/screenshots/browser-acceptance.json`.
 - **Gap**, **Health** and **QNX** mean `scripts/chart-gap-check.mjs`, `scripts/health-check.mjs` and `scripts/qnx-unavailable-check.mjs`. They run real production components in a browser.
@@ -53,5 +54,15 @@ This checklist maps each requirement in `.kiro/specs/safebeat-dashboard/requirem
 | N5 gates | `npm run check` |
 | N6 portability of browser tooling | `scripts/lib/cdp.mjs` resolves Chrome from an argument, `CHROME_PATH`, or common Windows, macOS and Linux paths; Node ≥ 22 requirement is documented |
 | N7 no dangerouslySetInnerHTML | Arch |
+
+| DR14.1 to DR14.6 lifecycle events, authorization only by `session` events, obsolete and duplicate notifications ignored, binding per adapter | D02 SB-007 (unexpected session, >32 transitions then replay, 1,000 transitions bounded, explicit restart, delayed frames after reset and reconnect, obsolete lifecycle callbacks, duplicate notifications, frames before authorization, session change with a command pending, source mismatch); Model I1, I3, I9; Lifecycle SB-007 checks |
+| DR14.7 bounded session metadata | D02 "1,000 session transitions"; Model I8 |
+| DR14.8 connection-bound freshness, monotonic receipt time | D02 SB-008 (reconnect before 500 ms, health tick before a new frame, after SAFE STOP, invalid only, duplicates only, valid frame, new session, delayed callbacks, rapid cycles, queued batch, monotonic clock); Model I2; Lifecycle SB-008 checks |
+| DR14.9 commands never block telemetry | D02 SB-009 (hanging reset with urgent SAFE STOP, routine frames during reset); Commands model I4; Lifecycle "urgent safety change visible while reset is pending" |
+| DR14.10 request ids, outcomes, timeout, late acks, no retry | D02 SB-009 (rejected, timeout, late ack after timeout, late ack after reconnect, disconnect, unmount and adapter replacement); Commands model I6, I7 |
+| DR14.11 reset as a lifecycle transition | D02 (ack after and before new-session telemetry); Unit reducer reset authorization; Scen reset test |
+| DR14.12 availability policy | D02 (Recover during reset, reset during recovery, repeated reset, fault during reset, Recover while stale or unavailable); Commands model I5 and conflict check; Lifecycle "Recover and fault injection blocked", "Recovery blocked while stale" |
+| A02-05 general decimation | Unit and Reg decimation tests; Gap browser check |
+| A02-06 fixture labelling | Lifecycle "Harness is labelled as a TEST FIXTURE"; overlay visible in the d01/d02 harness screenshots |
 
 Manual checks for Codex: visual quality and hierarchy at 1920 px for the demo; the diamond markers; keyboard-only walkthrough (P06 will go deeper).

@@ -2,7 +2,7 @@
 
 Monitoring dashboard for SafeBeat, a safety layer between an AI planner and a simulated assistive medical robot on QNX 8.0.
 
-**Status:** P05 plus D01 acceptance corrections. Runs entirely on **mock telemetry** from a deterministic scripted scenario player. No value shown is a measured QNX result. The telemetry contract is **provisional** (`schemaVersion: 0`).
+**Status:** P05 plus D01 and D02 acceptance corrections. Runs entirely on **mock telemetry** from a deterministic scripted scenario player. No value shown is a measured QNX result. The telemetry contract is **provisional** (`schemaVersion: 0`).
 
 Everything for the dashboard lives in this `dashboard/` folder. Run every command below from here. Specs and steering are in `../.kiro/specs/safebeat-dashboard/` and `../.kiro/steering/dashboard-*.md`.
 
@@ -28,14 +28,16 @@ The browser is taken from the optional last argument, then `CHROME_PATH`, then c
 npm run build && npx vite preview --port 4317 --strictPort
 npm run acceptance:browser -- http://localhost:4317/        # full suite, screenshots, commit budget
 node scripts/measure-commits.mjs http://localhost:4317/ 30   # React commits per second (N2)
+node scripts/soak.mjs http://localhost:4317/ 10 soak.json    # long soak: commits, heap, nodes, caps
 
 # SB-003 chart gaps (renders the real chart with synthetic gapped data):
-npx vite build scripts/chart-harness --config vite.config.ts --outDir .tmp-chart --emptyOutDir
+npx vite build scripts/chart-harness --config vite.config.ts --outDir ../../.tmp-chart --emptyOutDir
 node scripts/serve-static.mjs .tmp-chart 4324 & node scripts/chart-gap-check.mjs http://127.0.0.1:4324/
 
 # SB-001/SB-002 ordering and telemetry health (scripted adapter, real Dashboard):
-npx vite build scripts/health-harness --config vite.config.ts --outDir .tmp-health --emptyOutDir
+npx vite build scripts/health-harness --config vite.config.ts --outDir ../../.tmp-health --emptyOutDir
 node scripts/serve-static.mjs .tmp-health 4326 & node scripts/health-check.mjs http://127.0.0.1:4326/
+node scripts/lifecycle-check.mjs http://127.0.0.1:4326/        # D02: session, reconnect and command lifecycle
 
 # Unavailable source (QNX stub build):
 VITE_TELEMETRY_SOURCE=qnx npx vite build --outDir .tmp-qnx --emptyOutDir
@@ -57,6 +59,13 @@ Results and screenshots go to `docs/screenshots/`.
 - **When telemetry is not LIVE:** a banner states that values are last known and that the current supervisor state is unknown, with the age of the last valid frame. The supervisor card shows the state as "Last reported", and data panels are tagged LAST KNOWN.
 - **No inferred state:** the dashboard never invents a supervisor state, including SAFE STOP. It only observes.
 - **Frame ordering:** frames are ordered per `sessionId`. A duplicate, older or time-regressing frame is rejected and counted separately from malformed frames, so it never replaces a newer state. A new session id starts a new window. Reset retires the session. See `src/domain/ordering.ts`.
+
+## Telemetry and command lifecycle (D02, provisional)
+- **Authorization:** an adapter reports `connecting`, `connected`, `session` and `disconnected` lifecycle events with an increasing `connectionId`. Only a `session` event authorizes a producer session. A frame never authorizes itself, whatever session id it carries.
+- **Freshness:** freshness belongs to the connection a frame arrived on. Reconnecting never makes old data LIVE.
+- **Commands:** every command gets a request id and a 5 s acknowledgement timeout (`COMMAND_ACK_TIMEOUT_MS`). Its outcome is accepted, rejected, timed-out or unknown, and it is never retried. Late acknowledgements are ignored and logged.
+- **No blocking:** commands never pause telemetry. Reset, recovery and clear exclude each other, and Recover needs a live, current SAFE STOP.
+- **Not yet agreed:** the real QNX handshake that would emit `session` events needs team agreement. See `src/domain/ordering.ts` and `src/state/commandPolicy.ts`.
 
 ## Demo sequence
 1. **Start:** supervisor NORMAL, both loops near 10 ms.

@@ -1,0 +1,98 @@
+{
+  "url": "http://127.0.0.1:4326/",
+  "ranAt": "2026-12-10T14:45:01.333Z",
+  "passed": 18,
+  "failed": 0,
+  "results": [
+    {
+      "name": "Harness is labelled as a TEST FIXTURE and starts LIVE",
+      "pass": true,
+      "detail": "live"
+    },
+    {
+      "name": "Reaches SAFE STOP",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-007 unexpected-session NORMAL does not replace SAFE STOP",
+      "pass": true,
+      "detail": "state SAFE_STOP, rejected 1"
+    },
+    {
+      "name": "SB-007 after 40 session transitions the old session is no longer current",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-007 replay of the first session after 40 transitions is rejected (no cache eviction replay)",
+      "pass": true,
+      "detail": "health stale, rejected 1 -> 8"
+    },
+    {
+      "name": "SB-007 explicit re-authorization restores LIVE",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-008 quick reconnect without a new frame never shows LIVE",
+      "pass": true,
+      "detail": "health stale"
+    },
+    {
+      "name": "SB-008 historical SAFE STOP does not enable Recover",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-008 first valid frame on the new connection restores LIVE",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-009 reset sent and pending",
+      "pass": true,
+      "detail": "click clicked, faults disabled true"
+    },
+    {
+      "name": "SB-009 routine telemetry keeps publishing while reset is pending",
+      "pass": true,
+      "detail": "frame 53 -> 65"
+    },
+    {
+      "name": "SB-009 urgent safety change visible while reset is pending",
+      "pass": true,
+      "detail": "15 ms after injection"
+    },
+    {
+      "name": "SB-009 Recover and fault injection are blocked while reset is pending",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-009 pending reset times out within the bound",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "SB-009 controls usable again after the timeout",
+      "pass": true,
+      "detail": "faults disabled false"
+    },
+    {
+      "name": "SB-009 late acknowledgement is ignored and logged",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Recovery blocked while telemetry is stale (historical SAFE STOP)",
+      "pass": true,
+      "detail": "health stale, disabled"
+    },
+    {
+      "name": "No browser errors or warnings",
+      "pass": true,
+      "detail": ""
+    }
+  ]
+}

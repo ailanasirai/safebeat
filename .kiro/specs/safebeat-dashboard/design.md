@@ -204,3 +204,46 @@ The provider keeps a synchronous in-flight set per command key. A repeat while i
 ### 10.7 Mock adjustments
 - The naive controller is not restarted by SafeBeat's Recover; Clear faults or Reset restarts it.
 - The mock clock uses `performance.now`. A stall beyond 10 catch-up ticks emits a warning event that states how much scenario time was skipped.
+
+## 11. D02 telemetry and command lifecycle (Codex A02)
+
+D01 let any unseen session id take over (SB-007), tied freshness only to receipt age (SB-008), and paused urgent publication while a reset was pending (SB-009). D02 separates three concerns that were mixed together.
+
+### 11.1 Lifecycle stream
+`TelemetryAdapter.onLifecycle` emits `connecting`, `connected`, `session` and `disconnected` events, each with a `connectionId` that strictly increases per adapter. Frames, safety events and drop notices carry `{ connectionId }` metadata. `AdapterBase` provides `beginConnection`, `markConnected`, `authorizeSession` and `endConnection`, and tags every emission with the current connection id.
+
+The provider puts lifecycle events into the same ordered queue as frames and flushes them immediately, so the reducer sees one ordered stream. A frame queued before a disconnect is therefore processed before it and rejected after it.
+
+### 11.2 Authorization (`domain/ordering.ts`)
+`LifecycleState = { connectionId, open, sessionId, lastSeq, lastTMs }`.
+- `applyLifecycle` ignores events for an older or closed connection and duplicate notifications. `connected` opens a new connection with no session.
+- `session` on the current open connection authorizes a session. The same id continues ordering; a new id starts a new window.
+- `checkFrame` returns accept or a reject reason. There is no retired-session cache: nothing is accepted unless authorized, so memory is constant.
+
+### 11.3 Freshness
+The reducer stores `acceptedConnectionId` with `lastValidAtMs`. `deriveHealth` returns LIVE only if the link is open, the latest frame belongs to the authorized session, it was accepted on the current connection, and its age is within the limit. `disconnected` resets health at once. A new connection starts as NO DATA or STALE until a frame is accepted.
+
+### 11.4 Provider binding and clock
+Each effect run creates a binding token. Every adapter callback checks the token and the queue is per binding, so late callbacks after unmount or adapter replacement are dropped. The provider dispatches `BIND` to reset the lifecycle for the new binding, keeping earlier values as historical. Receipt times use `max(previous, now())`.
+
+### 11.5 Command registry
+`send` runs synchronously up to the adapter call:
+1. Check availability with `commandAvailability`, using the latest reducer state plus a synchronous lifecycle mirror and fresh-age check.
+2. Check for conflicts against the pending set.
+3. Register `{ requestId, key, connectionId, sessionId, deadline }` and start a timeout (COMMAND_ACK_TIMEOUT_MS).
+
+The first of the following finalizes the command: the acknowledgement (`accepted` or `rejected`), the timeout (`timed-out`), a close of its connection (`unknown`), or a replacement of its session (`unknown`, except for the reset that requested it). Finalizing is idempotent. A later acknowledgement only logs "late acknowledgement ignored". At most one entry per command key exists (6 keys), so tracking is bounded. Nothing is retried.
+
+The telemetry hold from D01 is removed. A reset acknowledgement no longer clears state; the `session` event with `reason: 'reset'` restarts history and the event log.
+
+### 11.6 Command availability
+`state/commandPolicy.ts` is a pure function used by both the UI (disabled buttons, explanation text) and the provider guard. See DR14.12. Recover requires a LIVE, current SAFE STOP. Reset is a mock control allowed whenever the link is open, so an operator can recover a silent or confused mock.
+
+### 11.7 Model-based tests
+- `tests/regression/d02-model.test.ts` drives the reducer with seeded random lifecycle events, valid, duplicate, unauthorized and obsolete frames, malformed frames and clock steps. It checks I1 to I3, I8 and I9 after every step against an independent reference model.
+- `tests/regression/d02-commands-model.test.tsx` drives the provider with deferred adapter acknowledgements, timeouts, disconnects, session changes and frames. It checks I4 to I7.
+- Each failure reports its seed and the step sequence.
+
+### 11.8 Other A02 items
+- `decimateSeries` emits the max of every valid run and a null for every gap inside a bucket. It is correct for any bucket size, and output never exceeds the input length (A02-05).
+- The health harness uses source `mock` and shows a "TEST FIXTURE" overlay (A02-06).

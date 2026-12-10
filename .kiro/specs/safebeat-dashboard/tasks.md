@@ -47,6 +47,17 @@ Commit note: P01 to P05 were implemented in one pass and committed per phase. Th
 - [x] Report items: 44 px filter targets, recovery hint, contrast tokens, monotonic mock clock with stall event, portable browser tooling, `tsconfig.json` whitespace, naive not restarted by SafeBeat recovery, keep-out label overlap.
 - Done when: the regression tests fail on the A01 commit and pass now; gates, `npm ci`, the original browser checks and the D01 browser checks pass; the PR is updated.
 
+## D02 Telemetry lifecycle and command concurrency (Codex A02)
+- [x] 1 Specs: DR14 lifecycle requirements and invariants I1 to I10; design section 11.
+- [x] 2 Adapter lifecycle events with connection ids; AdapterBase helpers; mock and QNX stub emit them.
+- [x] 3 Authorization-based ordering (`domain/ordering.ts`): no implicit session acceptance, no retired cache.
+- [x] 4 Reducer: lifecycle actions, connection-bound freshness, source check, session-boundary handling.
+- [x] 5 Provider: binding tokens, monotonic receipt clock, command registry with request ids, timeouts, outcomes and synchronous availability policy; no telemetry hold.
+- [x] 6 UI: availability reasons; Recover only on live SAFE STOP.
+- [x] 7 Tests: mandatory SB-007/008/009 cases; seeded model-based reducer and provider tests.
+- [x] 8 Browser lifecycle checks; harness labelled as a fixture; general decimation fix (A02-05).
+- Done when: the mandatory tests pass, all invariants hold over every seeded sequence, gates, `npm ci`, `npm audit` and all browser checks pass, the soak stays at 20 commits/s or fewer, and the PR is updated.
+
 ## P06 and P07 (after Codex acceptance, not started)
 - Hardening and accessibility pass.
 - Integration contract doc, architecture doc, demo script.
