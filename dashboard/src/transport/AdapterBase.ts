@@ -10,6 +10,16 @@ import type {
 } from '@/domain/telemetry';
 import type { DeliveryMeta, TelemetryAdapter, Unsubscribe } from './TelemetryAdapter';
 
+/** Lifecycle and delivery bound to one connection id (DR14.17). */
+export interface ConnectionScope {
+  readonly connectionId: number;
+  markConnected(): void;
+  authorize(sessionId: string, reason: SessionReason): void;
+  ingestFrame(raw: unknown): boolean;
+  ingestEvent(raw: unknown): boolean;
+  end(status: 'idle' | 'lost' | 'error'): void;
+}
+
 function subscribe<T>(set: Set<T>, cb: T): Unsubscribe {
   set.add(cb);
   return () => {
@@ -28,7 +38,7 @@ export abstract class AdapterBase implements TelemetryAdapter {
   private currentStatus: ConnectionStatus = 'idle';
   private droppedTotal = 0;
   private connId = 0;
-  private connOpen = false;
+  private scope: ConnectionScope | null = null;
   private readonly frameListeners = new Set<(f: TelemetryFrame, m: DeliveryMeta) => void>();
   private readonly eventListeners = new Set<(e: SafetyEvent, m: DeliveryMeta) => void>();
   private readonly statusListeners = new Set<(s: ConnectionStatus) => void>();
@@ -78,19 +88,40 @@ export abstract class AdapterBase implements TelemetryAdapter {
     for (const cb of this.lifecycleListeners) cb(e);
   }
 
-  /** Starts a new connection attempt with a new, higher connection id. */
-  protected beginConnection(): number {
+  /**
+   * Starts a new connection attempt with a new, higher connection id and
+   * returns a scope bound to that id (DR14.17). Asynchronous adapters must
+   * keep the scope and use it for every later callback of that connection,
+   * so a late callback is attributed to its own (possibly closed) connection
+   * and the dashboard can reject it.
+   */
+  protected beginConnection(): ConnectionScope {
     this.connId += 1;
-    this.connOpen = false;
+    const id = this.connId;
     this.setStatus('connecting');
-    this.emitLifecycle({ type: 'connecting', connectionId: this.connId });
-    return this.connId;
+    this.emitLifecycle({ type: 'connecting', connectionId: id });
+    const current = () => id === this.connId;
+    const scope: ConnectionScope = {
+      connectionId: id,
+      markConnected: () => {
+        if (current()) this.setStatus('connected');
+        this.emitLifecycle({ type: 'connected', connectionId: id });
+      },
+      authorize: (sessionId, reason) => this.emitLifecycle({ type: 'session', connectionId: id, sessionId, reason }),
+      ingestFrame: (raw) => this.ingestFrameOn(id, raw),
+      ingestEvent: (raw) => this.ingestEventOn(id, raw),
+      end: (status) => {
+        if (current()) this.setStatus(status);
+        this.emitLifecycle({ type: 'disconnected', connectionId: id, status });
+      },
+    };
+    this.scope = scope;
+    return scope;
   }
 
+  /** Convenience for synchronous adapters: acts on the current connection. */
   protected markConnected(): void {
-    this.connOpen = true;
-    this.setStatus('connected');
-    this.emitLifecycle({ type: 'connected', connectionId: this.connId });
+    this.scope?.markConnected();
   }
 
   /**
@@ -98,25 +129,27 @@ export abstract class AdapterBase implements TelemetryAdapter {
    * the adapter has verified the session (handshake to be agreed for QNX).
    */
   protected authorizeSession(sessionId: string, reason: SessionReason): void {
-    if (!this.connOpen) return;
-    this.emitLifecycle({ type: 'session', connectionId: this.connId, sessionId, reason });
+    this.scope?.authorize(sessionId, reason);
   }
 
   protected endConnection(status: 'idle' | 'lost' | 'error'): void {
-    const wasActive = this.connOpen || this.currentStatus === 'connecting';
-    this.connOpen = false;
-    this.setStatus(status);
-    if (wasActive || status === 'error') this.emitLifecycle({ type: 'disconnected', connectionId: this.connId, status });
-  }
-
-  private meta(): DeliveryMeta {
-    return { connectionId: this.connId };
+    if (this.scope) this.scope.end(status);
+    else this.setStatus(status);
   }
 
   /** Validate untrusted input; emit valid frames, count and report invalid ones. */
   protected ingestFrame(raw: unknown): boolean {
+    return this.ingestFrameOn(this.connId, raw);
+  }
+
+  protected ingestEvent(raw: unknown): boolean {
+    return this.ingestEventOn(this.connId, raw);
+  }
+
+  /** Validates and delivers a frame attributed to connectionId. */
+  private ingestFrameOn(connectionId: number, raw: unknown): boolean {
     const parsed = parseFrame(raw);
-    const meta = this.meta();
+    const meta: DeliveryMeta = { connectionId };
     if (!parsed.ok) {
       this.droppedTotal += 1;
       for (const cb of this.dropListeners) cb(parsed.error, this.droppedTotal, meta);
@@ -126,10 +159,10 @@ export abstract class AdapterBase implements TelemetryAdapter {
     return true;
   }
 
-  protected ingestEvent(raw: unknown): boolean {
+  private ingestEventOn(connectionId: number, raw: unknown): boolean {
     const parsed = parseEvent(raw);
     if (!parsed.ok) return false;
-    const meta = this.meta();
+    const meta: DeliveryMeta = { connectionId };
     for (const cb of this.eventListeners) cb(parsed.value, meta);
     return true;
   }

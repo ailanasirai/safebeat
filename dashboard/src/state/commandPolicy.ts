@@ -9,7 +9,7 @@
  * | Inject fault   | LIVE                                     | reset, recovery, clear, same fault |
  * | Clear faults   | LIVE                                     | any command                      |
  * | Recover        | LIVE and current reported SAFE STOP      | any command                      |
- * | Reset scenario | link open (any health except disconnected/unavailable) | any command        |
+ * | Reset scenario | link open and a session authorized (any health except disconnected/unavailable) | any command |
  *
  * Reset is a mock scenario control: it is allowed with stale, invalid or no
  * data so an operator can restart a silent mock. Historical (non-live) state
@@ -22,6 +22,8 @@ export interface PolicyInputs {
   health: TelemetryHealth;
   status: ConnectionStatus;
   open: boolean;
+  /** A producer session is authorized on the open connection (DR14.16). */
+  sessionAuthorized: boolean;
   /** Supervisor state from a current (live) frame, or null when not live. */
   currentState: SupervisorState | null;
   pendingKeys: readonly string[];
@@ -40,6 +42,8 @@ const NOT_LIVE = 'telemetry is not live, so the current supervisor state is unkn
 export function commandAvailability(cmd: DashboardCommand, p: PolicyInputs): Availability {
   if (p.status === 'error') return { allowed: false, reason: 'telemetry source unavailable' };
   if (!p.open) return { allowed: false, reason: 'telemetry not connected' };
+  // Every command needs a context: binding, open connection and authorized session (I13).
+  if (!p.sessionAuthorized) return { allowed: false, reason: 'no authorized telemetry session' };
   if (p.pendingKeys.includes(key(cmd))) return { allowed: false, reason: 'the same command is still in progress' };
   switch (cmd.type) {
     case 'INJECT_FAULT':

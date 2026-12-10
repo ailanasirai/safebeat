@@ -4,6 +4,7 @@ import {
   checkFrame,
   FRAME_REJECT_REASONS,
   initLifecycle,
+  isOpen,
   type FrameRejectReason,
   type LifecycleEvent,
   type LifecycleState,
@@ -85,6 +86,8 @@ export interface DashboardState {
   /** Keys of commands awaiting acknowledgement. */
   pending: string[];
   lastError: string | null;
+  /** Diagnostic count of rejected lifecycle events (DR14.14). */
+  ignoredLifecycleEvents: number;
   localEventCounter: number;
   coalesce: Coalesce | null;
 }
@@ -124,6 +127,7 @@ export function initDashboardState(source: TelemetrySource): DashboardState {
     rejectionLogged: [],
     pending: [],
     lastError: null,
+    ignoredLifecycleEvents: 0,
     localEventCounter: 0,
     coalesce: null,
   };
@@ -145,7 +149,7 @@ type HealthInputs = Pick<DashboardState, 'status' | 'lifecycle' | 'latest' | 'la
 /** True when `latest` belongs to the authorized session and the current open connection. */
 export function isCurrent(s: HealthInputs): boolean {
   return (
-    s.lifecycle.open &&
+    isOpen(s.lifecycle) &&
     s.latest !== null &&
     s.lifecycle.sessionId !== null &&
     s.latest.sessionId === s.lifecycle.sessionId &&
@@ -156,7 +160,7 @@ export function isCurrent(s: HealthInputs): boolean {
 /** Health from lifecycle, data and time. Pure. */
 export function deriveHealth(s: HealthInputs, nowMs: number, staleAfterMs: number): TelemetryHealth {
   if (s.status === 'error') return 'unavailable';
-  if (!s.lifecycle.open) return 'disconnected';
+  if (!isOpen(s.lifecycle)) return 'disconnected';
   if (isCurrent(s) && s.lastValidAtMs !== null && nowMs - s.lastValidAtMs <= staleAfterMs) return 'live';
   if (s.invalidSinceValid > 0) return 'invalid';
   return s.latest === null ? 'no-data' : 'stale';
@@ -165,7 +169,7 @@ export function deriveHealth(s: HealthInputs, nowMs: number, staleAfterMs: numbe
 /** Health right after a lifecycle change, before any new frame (no time needed: never live). */
 function healthWithoutFreshFrame(s: HealthInputs): TelemetryHealth {
   if (s.status === 'error') return 'unavailable';
-  if (!s.lifecycle.open) return 'disconnected';
+  if (!isOpen(s.lifecycle)) return 'disconnected';
   if (s.invalidSinceValid > 0) return 'invalid';
   return s.latest === null ? 'no-data' : 'stale';
 }
@@ -221,7 +225,8 @@ function applyLifecycleItem(state: DashboardState, e: LifecycleEvent): Dashboard
   const out = applyLifecycle(state.lifecycle, e);
   switch (out.kind) {
     case 'ignored':
-      return state;
+      // Rejected lifecycle events are inert apart from this bounded diagnostic counter (DR14.14).
+      return { ...state, ignoredLifecycleEvents: Math.min(state.ignoredLifecycleEvents + 1, Number.MAX_SAFE_INTEGER) };
     case 'connecting': {
       const s = { ...state, lifecycle: out.next, status: 'connecting' as const };
       return { ...s, health: healthWithoutFreshFrame(s) };
@@ -302,7 +307,7 @@ function applyBatch(state: DashboardState, items: readonly QueueItem[]): Dashboa
         break;
       case 'dropped': {
         s = { ...s, droppedFrames: Math.max(s.droppedFrames, item.total) };
-        if (!s.lifecycle.open || item.connectionId !== s.lifecycle.connectionId) break;
+        if (!isOpen(s.lifecycle) || item.connectionId !== s.lifecycle.connectionId) break;
         lastReceived = item.receivedAtMs;
         s = { ...s, invalidSinceValid: s.invalidSinceValid + 1 };
         s = addLocalEvent(s, 'warning', `Invalid telemetry frame dropped (${item.reason})`, 'dropped', tOf(s));
@@ -313,7 +318,9 @@ function applyBatch(state: DashboardState, items: readonly QueueItem[]): Dashboa
     }
   }
   flushSamples();
-  return maybeRefreshChart(s, lastReceived, CHART_MIN_GAP_MS);
+  // Only batches that delivered frame data refresh the chart; lifecycle-only batches (and ignored
+  // events in particular) must not (DR14.14). The health timer covers idle refreshes.
+  return lastReceived === null ? s : maybeRefreshChart(s, lastReceived, CHART_MIN_GAP_MS);
 }
 
 export function dashboardReducer(state: DashboardState, action: DashboardAction): DashboardState {

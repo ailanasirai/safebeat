@@ -7,7 +7,7 @@ import {
   HEALTH_CHECK_INTERVAL_MS,
   UI_FLUSH_INTERVAL_MS,
 } from '@/domain/constants';
-import type { LifecycleEvent } from '@/domain/ordering';
+import { applyLifecycle, isOpen, type LifecycleEvent } from '@/domain/ordering';
 import type { DashboardCommand, TelemetryFrame } from '@/domain/telemetry';
 import type { TelemetryAdapter } from '@/transport/TelemetryAdapter';
 import { commandAvailability } from './commandPolicy';
@@ -179,26 +179,36 @@ export function TelemetryProvider({
 
     const onLifecycle = (e: LifecycleEvent) => {
       if (b.dead) return;
-      // Settle commands whose connection or session this event ends (outcome unknown).
-      for (const entry of [...b.pending.values()]) {
-        if (e.type === 'disconnected' && entry.connectionId === e.connectionId) {
-          finalize(b, entry.key, entry.requestId, 'unknown', 'connection closed before acknowledgement');
-        } else if ((e.type === 'connecting' || e.type === 'connected') && e.connectionId > entry.connectionId) {
-          finalize(b, entry.key, entry.requestId, 'unknown', 'connection replaced before acknowledgement');
-        } else if (e.type === 'session' && e.sessionId !== entry.sessionId && entry.type !== 'RESET_SCENARIO') {
-          finalize(b, entry.key, entry.requestId, 'unknown', 'telemetry session changed before acknowledgement');
-        }
-      }
-      b.lastFrame = null;
+      // Deliver everything queued before this event so the mirror is exactly the
+      // state the reducer will apply the event to (one shared decision, DR14.15).
+      flush();
+      const decision = applyLifecycle(mirror.current.lifecycle, e);
       push({ kind: 'lifecycle', event: e }, true);
+      // Ignored events are inert: no command settlement, no frame-tracking reset (I12).
+      if (!decision.accepted) return;
+      b.lastFrame = null;
+      for (const entry of [...b.pending.values()]) {
+        const ended =
+          decision.kind === 'closed'
+            ? entry.connectionId === e.connectionId && 'connection closed before acknowledgement'
+            : decision.kind === 'connecting'
+              ? entry.connectionId < e.connectionId && 'connection replaced before acknowledgement'
+              : decision.kind === 'authorized'
+                ? !decision.continued && entry.sessionId !== decision.sessionId && entry.type !== 'RESET_SCENARIO' && 'telemetry session changed before acknowledgement'
+                : false;
+        if (ended) finalize(b, entry.key, entry.requestId, 'unknown', ended);
+      }
     };
-
     const unsubs = [
       adapter.onLifecycle(onLifecycle),
       adapter.onFrame((frame, meta) => {
         if (b.dead) return;
-        const urgent = isSafetyRelevantChange(b.lastFrame, frame);
-        b.lastFrame = frame;
+        // Urgent when the frame differs from the last frame of the current connection or from the state on
+        // screen. Frames from other connections never update the baseline, so a rejected obsolete frame
+        // cannot make a real safety change look routine (I4).
+        const current = meta.connectionId === mirror.current.lifecycle.connectionId;
+        const urgent = isSafetyRelevantChange(b.lastFrame, frame) || isSafetyRelevantChange(mirror.current.latest, frame);
+        if (current) b.lastFrame = frame;
         push({ kind: 'frame', frame, connectionId: meta.connectionId, receivedAtMs: stamp() }, urgent);
       }),
       adapter.onEvent((event, meta) => push({ kind: 'event', event, connectionId: meta.connectionId }, true)),
@@ -234,7 +244,8 @@ export function TelemetryProvider({
       const verdict = commandAvailability(cmd, {
         health,
         status: s.status,
-        open: s.lifecycle.open,
+        open: isOpen(s.lifecycle),
+        sessionAuthorized: s.lifecycle.sessionId !== null,
         currentState: health === 'live' && isCurrent(s) && s.latest ? s.latest.supervisor.state : null,
         pendingKeys: [...b.pending.keys()],
       });

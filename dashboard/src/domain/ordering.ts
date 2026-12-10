@@ -41,10 +41,17 @@ export const FRAME_REJECT_REASONS = [
 ] as const;
 export type FrameRejectReason = (typeof FRAME_REJECT_REASONS)[number];
 
+/**
+ * Connection phase (D03, DR14.13). A connection id moves idle/none ->
+ * connecting -> open -> closed, in that order only. `closed` is terminal for
+ * that id; a reconnection uses a strictly higher id.
+ */
+export type ConnectionPhase = 'idle' | 'connecting' | 'open' | 'closed';
+
 export interface LifecycleState {
   /** Current (or most recent) connection id; 0 before the first connection. */
   connectionId: number;
-  open: boolean;
+  phase: ConnectionPhase;
   /** Authorized producer session on the current connection, or null. */
   sessionId: string | null;
   /** Last session authorized on any connection (for continuity on reconnect). */
@@ -54,45 +61,66 @@ export interface LifecycleState {
 }
 
 export function initLifecycle(): LifecycleState {
-  return { connectionId: 0, open: false, sessionId: null, lastAuthorizedSessionId: null, lastSeq: -Infinity, lastTMs: -Infinity };
+  return { connectionId: 0, phase: 'idle', sessionId: null, lastAuthorizedSessionId: null, lastSeq: -Infinity, lastTMs: -Infinity };
 }
 
+/** True when the current connection is OPEN. */
+export function isOpen(s: Pick<LifecycleState, 'phase'>): boolean {
+  return s.phase === 'open';
+}
+
+export const LIFECYCLE_REJECT_REASONS = ['stale-connection', 'not-connecting', 'not-open', 'already-closed', 'duplicate-session'] as const;
+export type LifecycleRejectReason = (typeof LIFECYCLE_REJECT_REASONS)[number];
+
 export type LifecycleOutcome =
-  | { kind: 'ignored' }
-  | { kind: 'connecting'; next: LifecycleState }
-  | { kind: 'opened'; next: LifecycleState }
-  | { kind: 'closed'; next: LifecycleState; status: 'idle' | 'lost' | 'error' }
+  | { accepted: false; kind: 'ignored'; reason: LifecycleRejectReason }
+  | { accepted: true; kind: 'connecting'; next: LifecycleState; previousConnectionId: number }
+  | { accepted: true; kind: 'opened'; next: LifecycleState }
+  | { accepted: true; kind: 'closed'; next: LifecycleState; status: 'idle' | 'lost' | 'error' }
   /** `continued`: same session as before; ordering and history continue. */
-  | { kind: 'authorized'; next: LifecycleState; sessionId: string; reason: SessionReason; continued: boolean };
+  | { accepted: true; kind: 'authorized'; next: LifecycleState; sessionId: string; reason: SessionReason; continued: boolean };
+
+const reject = (reason: LifecycleRejectReason): LifecycleOutcome => ({ accepted: false, kind: 'ignored', reason });
 
 /**
- * Applies a lifecycle event. Events for an older connection, for a closed
- * connection and duplicate notifications are ignored.
+ * The single lifecycle transition decision (DR14.13, DR14.15). The reducer and
+ * the provider's command registry both use it. Only these transitions are
+ * accepted:
+ * - connecting(id): id greater than every earlier id;
+ * - connected(id): current id in phase connecting;
+ * - session(id): current id in phase open, a session different from the current one;
+ * - disconnected(id): current id in phase connecting or open.
+ * Anything else (duplicate, delayed, older id, connected without connecting,
+ * any event for a closed id) is rejected and must have no effect.
  */
 export function applyLifecycle(s: LifecycleState, e: LifecycleEvent): LifecycleOutcome {
   switch (e.type) {
     case 'connecting':
-      if (e.connectionId <= s.connectionId) return { kind: 'ignored' };
-      return { kind: 'connecting', next: { ...s, connectionId: e.connectionId, open: false, sessionId: null } };
+      if (e.connectionId <= s.connectionId) return reject('stale-connection');
+      return { accepted: true, kind: 'connecting', previousConnectionId: s.connectionId, next: { ...s, connectionId: e.connectionId, phase: 'connecting', sessionId: null } };
     case 'connected':
-      if (e.connectionId < s.connectionId || (e.connectionId === s.connectionId && s.open)) return { kind: 'ignored' };
-      return { kind: 'opened', next: { ...s, connectionId: e.connectionId, open: true, sessionId: null } };
+      if (e.connectionId !== s.connectionId) return reject('stale-connection');
+      if (s.phase === 'closed') return reject('already-closed');
+      if (s.phase !== 'connecting') return reject('not-connecting');
+      return { accepted: true, kind: 'opened', next: { ...s, phase: 'open', sessionId: null } };
     case 'session': {
-      if (e.connectionId !== s.connectionId || !s.open) return { kind: 'ignored' };
-      if (e.sessionId === s.sessionId) return { kind: 'ignored' };
+      if (e.connectionId !== s.connectionId) return reject('stale-connection');
+      if (s.phase === 'closed') return reject('already-closed');
+      if (s.phase !== 'open') return reject('not-open');
+      if (e.sessionId === s.sessionId) return reject('duplicate-session');
       const continued = e.sessionId === s.lastAuthorizedSessionId && e.reason !== 'reset';
       const next: LifecycleState = continued
         ? { ...s, sessionId: e.sessionId }
         : { ...s, sessionId: e.sessionId, lastAuthorizedSessionId: e.sessionId, lastSeq: -Infinity, lastTMs: -Infinity };
-      return { kind: 'authorized', next, sessionId: e.sessionId, reason: e.reason, continued };
+      return { accepted: true, kind: 'authorized', next, sessionId: e.sessionId, reason: e.reason, continued };
     }
     case 'disconnected':
-      if (e.connectionId !== s.connectionId) return { kind: 'ignored' };
-      if (!s.open && e.status !== 'error') return { kind: 'ignored' };
-      return { kind: 'closed', next: { ...s, open: false, sessionId: null }, status: e.status };
+      if (e.connectionId !== s.connectionId) return reject('stale-connection');
+      if (s.phase === 'closed') return reject('already-closed');
+      if (s.phase !== 'connecting' && s.phase !== 'open') return reject('not-open');
+      return { accepted: true, kind: 'closed', next: { ...s, phase: 'closed', sessionId: null }, status: e.status };
   }
 }
-
 export type FrameDecision = { accept: true; next: LifecycleState } | { accept: false; reason: FrameRejectReason };
 
 /** Decides whether a frame that arrived on `connectionId` may update authoritative data. */
@@ -102,7 +130,7 @@ export function checkFrame(
   connectionId: number,
   source: TelemetrySource,
 ): FrameDecision {
-  if (!s.open || connectionId !== s.connectionId) return { accept: false, reason: 'obsolete-connection' };
+  if (s.phase !== 'open' || connectionId !== s.connectionId) return { accept: false, reason: 'obsolete-connection' };
   if (frame.source !== source) return { accept: false, reason: 'source-mismatch' };
   if (s.sessionId === null || frame.sessionId !== s.sessionId) return { accept: false, reason: 'unauthorized-session' };
   if (frame.seq === s.lastSeq) return { accept: false, reason: 'duplicate' };

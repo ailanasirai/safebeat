@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { EVENT_CAPACITY } from '@/domain/constants';
 import type { FaultKind } from '@/domain/telemetry';
+import { isOpen } from '@/domain/ordering';
 import { commandAvailability, faultGroupAvailability, type PolicyInputs } from '@/state/commandPolicy';
 import { useCommands, useDashboardState } from '@/state/hooks';
 import { Footer } from './layout/Footer';
@@ -40,7 +41,8 @@ export function Dashboard() {
   const policy: PolicyInputs = {
     health: state.health,
     status: state.status,
-    open: state.lifecycle.open,
+    open: isOpen(state.lifecycle),
+    sessionAuthorized: state.lifecycle.sessionId !== null,
     currentState: !historical && frame ? frame.supervisor.state : null,
     pendingKeys: state.pending,
   };
