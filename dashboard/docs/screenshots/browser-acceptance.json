@@ -1,0 +1,244 @@
+{
+  "url": "http://localhost:4317/",
+  "ranAt": "2026-12-10T08:20:22.301Z",
+  "passed": 47,
+  "failed": 0,
+  "checks": [
+    {
+      "name": "Mock banner visible",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Header link status Connected",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Initial supervisor state NORMAL",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "MOCK tags on data panels",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Y-axis tick labels integer and unclipped at 1920px",
+      "pass": true,
+      "detail": "12 ticks: 0,5,10,15,20,25,0,40,80,120,160,200"
+    },
+    {
+      "name": "No horizontal overflow at 1920px (01-desktop-1920-normal)",
+      "pass": true,
+      "detail": "scrollWidth 1920"
+    },
+    {
+      "name": "No horizontal overflow at 1280px (02-desktop-1280-normal)",
+      "pass": true,
+      "detail": "scrollWidth 1280"
+    },
+    {
+      "name": "S2 CPU overload reaches DEGRADED",
+      "pass": true,
+      "detail": "NORMAL -> DEGRADED"
+    },
+    {
+      "name": "S2 CPU overload never reaches SAFE STOP (15 s observed)",
+      "pass": true,
+      "detail": "NORMAL,DEGRADED"
+    },
+    {
+      "name": "S2 rule R1 reported",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S2 SafeBeat keep-out clear",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S2 naive keep-out violation shown",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Mock banner still visible under fault",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 1920px (03-desktop-1920-cpu-overload-degraded)",
+      "pass": true,
+      "detail": "scrollWidth 1920"
+    },
+    {
+      "name": "S2 back to NORMAL after Clear faults",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S3 AI delay enters DEGRADED",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S3 AI delay escalates to SAFE STOP",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S3 assertive announcement",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 1920px (04-desktop-1920-ai-delay-safe-stop)",
+      "pass": true,
+      "detail": "scrollWidth 1920"
+    },
+    {
+      "name": "S3 RECOVER shown after Recover",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 1920px (05-desktop-1920-recover)",
+      "pass": true,
+      "detail": "scrollWidth 1920"
+    },
+    {
+      "name": "S3 returns to NORMAL after re-validation",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S4 AI termination reaches SAFE STOP",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S4 rule R5 reported",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "S4 naive loop down or violation shown",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 1920px (06-desktop-1920-ai-termination-safe-stop)",
+      "pass": true,
+      "detail": "scrollWidth 1920"
+    },
+    {
+      "name": "Y-axis tick labels integer and unclipped at 768px",
+      "pass": true,
+      "detail": "12 ticks: 0,50,100,150,200,250,0,50,100,150,200,250"
+    },
+    {
+      "name": "Mock banner visible at 768px",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 768px (07-tablet-768-ai-termination)",
+      "pass": true,
+      "detail": "scrollWidth 768"
+    },
+    {
+      "name": "Y-axis tick labels integer and unclipped at 390px",
+      "pass": true,
+      "detail": "12 ticks: 0,50,100,150,200,250,0,50,100,150,200,250"
+    },
+    {
+      "name": "Mock banner visible at 390px",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 390px (07-mobile-390-ai-termination)",
+      "pass": true,
+      "detail": "scrollWidth 390"
+    },
+    {
+      "name": "Y-axis tick labels integer and unclipped at 360px",
+      "pass": true,
+      "detail": "12 ticks: 0,50,100,150,200,250,0,50,100,150,200,250"
+    },
+    {
+      "name": "Mock banner visible at 360px",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 360px (07-mobile-360-ai-termination)",
+      "pass": true,
+      "detail": "scrollWidth 360"
+    },
+    {
+      "name": "No horizontal overflow at 390px (08-mobile-390-viewport-top)",
+      "pass": true,
+      "detail": "scrollWidth 390"
+    },
+    {
+      "name": "Reset returns to NORMAL",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Reset clears active faults",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "Reset clears the log and records the reset",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "No horizontal overflow at 1920px (09-desktop-1920-after-reset)",
+      "pass": true,
+      "detail": "scrollWidth 1920"
+    },
+    {
+      "name": "Latency history bounded at 600 samples",
+      "pass": true,
+      "detail": "600 samples after 35 s"
+    },
+    {
+      "name": "Scenario time keeps pace with wall clock",
+      "pass": true,
+      "detail": "60.9 s scenario over 60.7 s wall"
+    },
+    {
+      "name": "Event log bounded at 200",
+      "pass": true,
+      "detail": "7 items"
+    },
+    {
+      "name": "DOM node count does not grow (warm)",
+      "pass": true,
+      "detail": "4168 -> 1224"
+    },
+    {
+      "name": "Event listener count stable",
+      "pass": true,
+      "detail": "1908 -> 1917"
+    },
+    {
+      "name": "JS heap growth below 10 MB over 60 s (warm)",
+      "pass": true,
+      "detail": "22.89 MB -> 22.59 MB"
+    },
+    {
+      "name": "No browser console errors, warnings or exceptions",
+      "pass": true,
+      "detail": ""
+    }
+  ],
+  "consoleProblems": []
+}
