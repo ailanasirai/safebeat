@@ -1,0 +1,47 @@
+# SafeBeat Dashboard: Implementation Tasks
+
+Status: P00 to P05 complete and handed to Codex for independent acceptance. P06 and later must wait for acceptance.
+
+Rules: tests are written with the code. Typecheck, lint, test and build must pass. Work goes on branch `michael/dashboard` of `ailanasirai/safebeat` and reaches `main` through a pull request.
+
+Commit note: P01 to P05 were implemented in one pass and committed per phase. The commits were then replayed onto the shared repository's `main`, leaving out private team planning material. Intermediate commits are not guaranteed to build alone. All gates are verified on the branch head.
+
+## P00 Specification
+- [x] Steering and specs, reconciled with the project documentation (see `reconciliation.md`).
+
+## P01 Scaffold and tooling
+- [x] 1.1 Local git, branch `michael/dashboard`, `.gitignore`.
+- [x] 1.2 `dashboard/` with Vite 8, React 19, TS strict, Tailwind 3, Vitest 5, RTL, ESLint 10, `@/` alias, exact versions, lockfile.
+- [x] 1.3 Layer-boundary lint rules, npm scripts (`check`, `acceptance:browser`).
+- [x] 1.4 Tailwind tokens, base shell, MOCK banner.
+
+## P02 Domain and mock simulation
+- [x] 2.1 Types, constants, geometry, `parseFrame`/`parseEvent`, metrics helpers (`summarizeSeries`, `niceAxisMax`, `decimateMax`).
+- [x] 2.2 Seeded PRNG, scenario player, arm path.
+- [x] 2.3 Fault, recovery and reset behaviour. CPU overload never reaches SAFE STOP.
+
+## P03 Transport and state
+- [x] 3.1 `TelemetryAdapter`, `AdapterBase`, mock adapter (bounded catch-up keeps scenario time aligned with wall time), QNX stub, `createAdapter`, config.
+- [x] 3.2 Bounded append helpers, reducer, provider (20 Hz flush), hooks.
+
+## P04 Core panels
+- [x] 4.1 Supervisor panel.
+- [x] 4.2 Timing graphs: control-loop period (10 ms reference) and AI response latency (50 ms reference), with over-reference diamonds, downsampled to 300 points.
+- [x] 4.3 Fault controls.
+- [x] 4.4 Naive vs SafeBeat comparison.
+- [x] 4.5 Recovery controls and event log.
+
+## P05 Visualization, vitals, layout
+- [x] 5.1 Robot workspace SVG.
+- [x] 5.2 Vitals panel.
+- [x] 5.3 Full layout, banner, header, footer, responsive stack.
+- [x] 5.4 `dashboard/docs/acceptance-checklist.md`, real-browser acceptance script, screenshots.
+
+## P06 and P07 (after Codex acceptance, not started)
+- Hardening and accessibility pass.
+- Integration contract doc, architecture doc, demo script.
+- Third-party licence list.
+- Adapter implementation guide, once the transport is agreed.
+
+## Integration dependencies
+Bridge and transport, metrics schema, coordinate units, fault acknowledgement, recovery semantics and repository layout. See the open questions in the requirements.
