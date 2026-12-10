@@ -80,8 +80,18 @@ async function axisLabelsOk(label) {
 async function shoot(name, width, height, fullPage = true) {
   await viewport(width, height);
   await sleep(700);
-  const size = await js('({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight })');
-  check(`No horizontal overflow at ${width}px (${name})`, size.w <= width, `scrollWidth ${size.w}`);
+  // Measure after layout has settled (two equal readings 100 ms apart, at most 3 s). The first reading is reported too,
+  // so a transient overflow during viewport reconfiguration (A03 first run) stays visible in the detail.
+  const read = () => js('({ w: document.documentElement.scrollWidth, h: document.documentElement.scrollHeight })');
+  const first = await read();
+  let size = first;
+  for (let i = 0; i < 30; i++) {
+    await sleep(100);
+    const next = await read();
+    if (next.w === size.w && next.h === size.h) break;
+    size = next;
+  }
+  check(`No horizontal overflow at ${width}px (${name})`, size.w <= width, `scrollWidth ${size.w}${first.w !== size.w ? ` (first reading ${first.w}, settled)` : ''}`);
   if (fullPage) {
     await viewport(width, size.h);
     await sleep(400);

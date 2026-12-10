@@ -6,7 +6,7 @@
 import type { LifecycleEvent, SessionReason } from '@/domain/ordering';
 import type { CommandResult, DashboardCommand, SafetyEvent, TelemetryFrame, TelemetrySource } from '@/domain/telemetry';
 import { dashboardReducer, initDashboardState, type DashboardState, type QueueItem } from '@/state/dashboardReducer';
-import { AdapterBase } from '@/transport/AdapterBase';
+import { AdapterBase, type ConnectionScope } from '@/transport/AdapterBase';
 
 export const DEFAULT_SESSION = 'test-session-1';
 
@@ -60,6 +60,8 @@ export class ScriptedAdapter extends AdapterBase {
     this.autoAck = r;
   }
   sessionId: string;
+  /** Every connection scope this adapter started, in order (index 0 = connection 1). */
+  readonly scopes: ConnectionScope[] = [];
 
   constructor(opts: { sessionId?: string; source?: TelemetrySource } = {}) {
     super();
@@ -67,7 +69,7 @@ export class ScriptedAdapter extends AdapterBase {
     this.source = opts.source ?? 'mock';
   }
   connect(): void {
-    this.beginConnection();
+    this.scopes.push(this.beginConnection());
     this.markConnected();
     this.authorizeSession(this.sessionId, 'initial');
   }
@@ -96,18 +98,30 @@ export class ScriptedAdapter extends AdapterBase {
   /** New connection; re-authorizes `sessionId` (same producer session by default). */
   reconnect(sessionId = this.sessionId, reason: SessionReason = 'initial'): void {
     this.sessionId = sessionId;
-    this.beginConnection();
+    this.scopes.push(this.beginConnection());
     this.markConnected();
     this.authorizeSession(sessionId, reason);
   }
   /** New connection without any session authorization. */
   reconnectUnauthorized(): void {
-    this.beginConnection();
+    this.scopes.push(this.beginConnection());
     this.markConnected();
   }
   authorize(sessionId: string, reason: SessionReason = 'restart'): void {
     this.sessionId = sessionId;
     this.authorizeSession(sessionId, reason);
+  }
+  /** Starts a connection attempt that is not yet established (phase CONNECTING). */
+  startConnecting(): ConnectionScope {
+    const scope = this.beginConnection();
+    this.scopes.push(scope);
+    return scope;
+  }
+  /** Scope of connection id (1-based), for delayed callbacks attributed to that connection. */
+  scopeOf(id: number): ConnectionScope {
+    const s = this.scopes[id - 1];
+    if (!s) throw new Error(`no scope for connection ${id}`);
+    return s;
   }
   /** Emits an arbitrary (possibly stale or duplicate) lifecycle event. */
   rawLifecycle(e: LifecycleEvent): void {

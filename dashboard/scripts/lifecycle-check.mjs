@@ -26,7 +26,7 @@ const view = () =>
     state: document.querySelector('[data-testid="supervisor-state"]')?.dataset.state,
     historical: document.querySelector('[data-testid="supervisor-state"]')?.dataset.historical,
     rejected: Number(document.querySelector('[data-testid="header-rejected"]')?.textContent),
-    seq: Number(document.querySelector('header').textContent.match(/Frame(\\d+)/)?.[1]),
+    seq: Number((document.querySelector('header')?.textContent ?? '').match(/Frame(\\d+)/)?.[1]),
     log: document.querySelector('[data-testid="event-log"]')?.textContent ?? '',
     recoverDisabled: [...document.querySelectorAll('button')].find(x => x.textContent.trim().startsWith('Recover'))?.disabled,
     faultsDisabled: [...document.querySelectorAll('button')].filter(x => /CPU overload|AI delay|AI process/.test(x.textContent)).every(x => x.disabled),
@@ -53,9 +53,11 @@ try {
   await b.send('Runtime.enable');
   await b.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await b.send('Page.navigate', { url });
-  await sleep(2000);
+  // Startup readiness: wait (bounded) for the first LIVE instead of judging at a fixed 2 s (A03 first-run flake).
+  const tStart = Date.now();
+  const ready = await until((x) => x.health === 'live', 10_000);
   let v = await view();
-  check('Harness is labelled as a TEST FIXTURE and starts LIVE', v.overlay && v.health === 'live', v.health);
+  check('Harness is labelled as a TEST FIXTURE and starts LIVE', v.overlay && ready, ` after ${Date.now() - tStart} ms`);
 
   // SB-007: unexpected session while SAFE STOP.
   await h(`injectDirect('AI_TERMINATION')`);
@@ -97,6 +99,45 @@ try {
   await h(`mode = 'stream'`);
   check('SB-008 first valid frame on the new connection restores LIVE', await until((x) => x.health === 'live', 1500));
 
+  // D03 SB-010: delayed callbacks from a closed connection cannot reopen it.
+  const seqBefore = (await view()).seq;
+  const rejBefore = (await view()).rejected;
+  await h('replayClosedConnection(0)'); // connection 1 is closed; connection 2 is current
+  await sleep(300);
+  v = await view();
+  check('D03 SB-010 delayed connected/session/frame of a closed connection are rejected while LIVE', v.health === 'live' && v.rejected > rejBefore && v.seq < seqBefore + 4000, `rejected ${rejBefore} -> ${v.rejected}, frame ${v.seq}`);
+  await h('linkLost()'); // close connection 2
+  await h('replayClosedConnection(1)');
+  let reopened = false;
+  for (let i = 0; i < 12; i++) {
+    v = await view();
+    if (v.health === 'live') reopened = true;
+    await sleep(50);
+  }
+  check('D03 SB-010 after disconnect, delayed callbacks of that connection never restore LIVE', !reopened && v.health === 'disconnected', `health ${v.health}`);
+  await shot('d03-closed-connection-stays-closed.png');
+  await h('linkBack()'); // connection 3
+  check('D03 SB-010 legitimate reconnection with a higher id restores LIVE', await until((x) => x.health === 'live', 1500));
+
+  // D03 SB-011: an obsolete session callback must not settle a pending command.
+  await h('holdAcks = true');
+  const logLen = await h('commandLog.length');
+  await click('CPU overload');
+  await sleep(150);
+  await h('obsoleteSession(0)');
+  await h('obsoleteSession(1)');
+  await sleep(150);
+  v = await view();
+  const stillPending = await b.js(`[...document.querySelectorAll('button')].some(x => x.textContent.includes('CPU overload') && x.textContent.includes('Sending'))`);
+  check('D03 SB-011 command still pending after obsolete session callbacks', (await h('commandLog.length')) === logLen + 1 && !/outcome unknown/.test(v.log) && stillPending, `pending shown: ${stillPending}, log has unknown: ${/outcome unknown/.test(v.log)}`);
+  await h('releaseAcks(true)');
+  await h('holdAcks = false');
+  await sleep(300);
+  v = await view();
+  check('D03 SB-011 the real acknowledgement is accepted (no unknown, no late-ack entry)', !/CPU overload: outcome unknown/.test(v.log) && !/Late acknowledgement for CPU overload/.test(v.log), 'log clean');
+  await click('Clear faults');
+  await until((x) => x.state === 'NORMAL' || x.state === 'DEGRADED', 2500);
+
   // SB-009: held reset acknowledgement must not block telemetry.
   await h('holdAcks = true');
   let c = await click('Reset scenario');
@@ -106,7 +147,8 @@ try {
   }
   await sleep(150);
   v = await view();
-  check('SB-009 reset sent and pending', (await h('commandLog.length')) >= 1 && v.faultsDisabled === true, `click ${c}, faults disabled ${v.faultsDisabled}`);
+  const lastCmd = await h('commandLog.at(-1)');
+  check('SB-009 reset sent and pending', lastCmd === 'RESET_SCENARIO' && v.faultsDisabled === true, `last command ${lastCmd}, confirm ${c}, faults disabled ${v.faultsDisabled}`);
   const seqA = v.seq;
   await sleep(600);
   v = await view();

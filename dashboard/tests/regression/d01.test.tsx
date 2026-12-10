@@ -112,6 +112,11 @@ describe('SB-001 out-of-order and duplicate telemetry', () => {
   it('pure lifecycle policy', () => {
     let o = initLifecycle();
     expect(checkFrame(o, normal(1, 50, 'x'), 1, 'mock')).toMatchObject({ accept: false, reason: 'obsolete-connection' });
+    // D03: connected is only valid after connecting for the same id.
+    expect(applyLifecycle(o, { type: 'connected', connectionId: 1 })).toMatchObject({ accepted: false });
+    const connecting = applyLifecycle(o, { type: 'connecting', connectionId: 1 });
+    if (connecting.kind !== 'connecting') throw new Error('expected connecting');
+    o = connecting.next;
     const opened = applyLifecycle(o, { type: 'connected', connectionId: 1 });
     if (opened.kind !== 'opened') throw new Error('expected opened');
     o = opened.next;

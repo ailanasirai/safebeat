@@ -174,8 +174,10 @@ describe('SB-007 session authorization', () => {
     let s = authorize(open(close(liveState(S), 1), 2), 2, S);
     const before = s;
     s = batch(s, lc({ type: 'disconnected', connectionId: 1, status: 'lost' }), lc({ type: 'session', connectionId: 1, sessionId: 'evil', reason: 'restart' }), lc({ type: 'connected', connectionId: 1 }));
-    expect(s).toBe(before);
-    expect(s.lifecycle).toMatchObject({ connectionId: 2, open: true, sessionId: S });
+    // D03: ignored events only increment the diagnostic counter (DR14.14).
+    expect({ ...s, ignoredLifecycleEvents: 0 }).toEqual({ ...before, ignoredLifecycleEvents: 0 });
+    expect(s.ignoredLifecycleEvents).toBe(before.ignoredLifecycleEvents + 3);
+    expect(s.lifecycle).toMatchObject({ connectionId: 2, phase: 'open', sessionId: S });
   });
 
   it('duplicate lifecycle notifications are idempotent and do not reset ordering', () => {

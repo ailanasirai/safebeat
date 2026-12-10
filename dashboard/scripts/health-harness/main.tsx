@@ -11,7 +11,7 @@ import { createRoot } from 'react-dom/client';
 import type { CommandResult, DashboardCommand, TelemetryFrame } from '@/domain/telemetry';
 import { ScenarioPlayer } from '@/simulation/scenarioPlayer';
 import { TelemetryProvider } from '@/state/TelemetryProvider';
-import { AdapterBase } from '@/transport/AdapterBase';
+import { AdapterBase, type ConnectionScope } from '@/transport/AdapterBase';
 import { Dashboard } from '@/ui/Dashboard';
 import '../../src/index.css';
 
@@ -27,9 +27,11 @@ class HarnessAdapter extends AdapterBase {
   holdAcks = false;
   readonly heldAcks: ((r: CommandResult) => void)[] = [];
   readonly commandLog: string[] = [];
+  /** Every connection scope, index 0 = connection 1 (for delayed-callback probes). */
+  readonly scopes: ConnectionScope[] = [];
 
   connect(): void {
-    this.beginConnection();
+    this.scopes.push(this.beginConnection());
     this.markConnected();
     this.authorizeSession(this.player.sessionId, 'initial');
     if (!this.timer) this.timer = setInterval(() => this.tick(), 50);
@@ -85,7 +87,7 @@ class HarnessAdapter extends AdapterBase {
     this.endConnection('lost');
   }
   linkBack(): void {
-    this.beginConnection();
+    this.scopes.push(this.beginConnection());
     this.markConnected();
     this.authorizeSession(this.player.sessionId, 'initial');
   }
@@ -101,6 +103,19 @@ class HarnessAdapter extends AdapterBase {
   injectDirect(fault: 'AI_TERMINATION' | 'AI_DELAY' | 'CPU_OVERLOAD'): void {
     const { events } = this.player.apply({ type: 'INJECT_FAULT', fault });
     for (const e of events) this.ingestEvent(e);
+  }
+  /** D03: replay delayed callbacks of an earlier (closed) connection: connected, session and a frame. */
+  replayClosedConnection(index: number): void {
+    const scope = this.scopes[index];
+    const last = this.sent[this.sent.length - 1];
+    if (!scope || !last) return;
+    scope.markConnected();
+    scope.authorize(this.player.sessionId, 'initial');
+    scope.ingestFrame({ ...last, seq: last.seq + 5000, tMs: last.tMs + 1, supervisor: { ...last.supervisor, state: 'NORMAL' } });
+  }
+  /** D03: an obsolete session callback attributed to an earlier connection. */
+  obsoleteSession(index: number): void {
+    this.scopes[index]?.authorize('obsolete-session', 'restart');
   }
   /** Release every held acknowledgement with the given result. */
   releaseAcks(ok: boolean): number {

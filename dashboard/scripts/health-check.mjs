@@ -26,7 +26,7 @@ const view = () =>
     banner: document.querySelector('[data-testid="telemetry-health"]')?.textContent ?? '',
     staleTags: document.querySelectorAll('[data-testid="stale-tag"]').length,
     rejected: document.querySelector('[data-testid="header-rejected"]')?.textContent,
-    seq: Number(document.querySelector('header').textContent.match(/Frame(\\d+)/)?.[1]),
+    seq: Number((document.querySelector('header')?.textContent ?? '').match(/Frame(\\d+)/)?.[1]),
   }))()`);
 const shot = async (name) => {
   if (!shotDir) return;
@@ -40,9 +40,14 @@ try {
   await b.send('Runtime.enable');
   await b.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
   await b.send('Page.navigate', { url });
-  await sleep(2000);
+  // Startup readiness: wait (bounded) for the first LIVE instead of judging at a fixed 2 s (A03 first-run flake).
+  const tStart = Date.now();
   let v = await view();
-  check('Streaming telemetry is LIVE and current', v.health === 'live' && v.chip === 'LIVE' && v.historical === 'false', JSON.stringify({ health: v.health, historical: v.historical }));
+  while (Date.now() - tStart < 10_000 && v.health !== 'live') {
+    await sleep(50);
+    v = await view();
+  }
+  check('Streaming telemetry is LIVE and current', v.health === 'live' && v.chip === 'LIVE' && v.historical === 'false', JSON.stringify({ health: v.health, historical: v.historical, readyMs: Date.now() - tStart }));
 
   // SB-001: drive to SAFE STOP, then replay an early NORMAL frame.
   await b.js(`(() => { const btn = [...document.querySelectorAll('button')].find(x => x.textContent.includes('AI process termination')); btn.click(); })()`);
