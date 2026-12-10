@@ -17,3 +17,6 @@ Thumbs.db
 !.env.example
 *.pem
 *.key
+
+# Temporary harness builds for the dev-only browser checks
+.tmp-*/
