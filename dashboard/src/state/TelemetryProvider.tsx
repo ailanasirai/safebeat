@@ -1,9 +1,28 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, type ReactNode } from 'react';
-import { DEFAULT_STALE_AFTER_MS, FAULT_LABEL, FRAME_QUEUE_CAPACITY, HEALTH_CHECK_INTERVAL_MS, UI_FLUSH_INTERVAL_MS } from '@/domain/constants';
-import type { CommandResult, DashboardCommand, TelemetryFrame } from '@/domain/telemetry';
+import {
+  COMMAND_ACK_TIMEOUT_MS,
+  DEFAULT_STALE_AFTER_MS,
+  FAULT_LABEL,
+  FRAME_QUEUE_CAPACITY,
+  HEALTH_CHECK_INTERVAL_MS,
+  UI_FLUSH_INTERVAL_MS,
+} from '@/domain/constants';
+import type { LifecycleEvent } from '@/domain/ordering';
+import type { DashboardCommand, TelemetryFrame } from '@/domain/telemetry';
 import type { TelemetryAdapter } from '@/transport/TelemetryAdapter';
-import { commandKey, dashboardReducer, initDashboardState, type QueueItem } from './dashboardReducer';
-import { CommandsContext, DashboardStateContext, type CommandsApi } from './contexts';
+import { commandAvailability } from './commandPolicy';
+import {
+  commandKey,
+  dashboardReducer,
+  deriveHealth,
+  initDashboardState,
+  isCurrent,
+  type CommandOutcomeKind,
+  type DashboardAction,
+  type DashboardState,
+  type QueueItem,
+} from './dashboardReducer';
+import { CommandsContext, DashboardStateContext, type CommandOutcome, type CommandsApi } from './contexts';
 
 function commandLabel(cmd: DashboardCommand): string {
   switch (cmd.type) {
@@ -18,15 +37,14 @@ function commandLabel(cmd: DashboardCommand): string {
   }
 }
 
-/** Result for a repeat of a command that is still in flight. It is not sent and not logged. */
-export const DUPLICATE_IN_FLIGHT: CommandResult = { ok: false, reason: 'Duplicate request ignored: the same command is still in progress' };
-
 export interface TelemetryProviderProps {
   adapter: TelemetryAdapter;
-  /** Telemetry flush interval (UI budget). Default 50 ms = 20 Hz. */
+  /** Routine telemetry flush interval (UI budget). Default UI_FLUSH_INTERVAL_MS. */
   flushIntervalMs?: number;
   /** Freshness limit for accepted frames. Default DEFAULT_STALE_AFTER_MS. */
   staleAfterMs?: number;
+  /** Command acknowledgement timeout. Default COMMAND_ACK_TIMEOUT_MS. */
+  commandTimeoutMs?: number;
   /** Monotonic clock for receipt times and freshness. Default performance.now. */
   now?: () => number;
   children: ReactNode;
@@ -57,100 +75,210 @@ export function isSafetyRelevantChange(prev: TelemetryFrame | null, next: Teleme
   );
 }
 
+interface PendingCommand {
+  requestId: string;
+  key: string;
+  type: DashboardCommand['type'];
+  label: string;
+  connectionId: number;
+  sessionId: string | null;
+  timer: ReturnType<typeof setTimeout>;
+  settle: (o: CommandOutcome) => void;
+}
+
+/** One adapter subscription. Everything from an earlier binding is ignored (I7). */
+interface Binding {
+  id: number;
+  adapter: TelemetryAdapter;
+  dead: boolean;
+  queue: QueueItem[];
+  /** At most one entry per command key (bounded, I8). */
+  pending: Map<string, PendingCommand>;
+  /** Outcomes of recently finished requests, for late acknowledgements. Bounded. */
+  recorded: Map<string, CommandOutcomeKind>;
+  lastFrame: TelemetryFrame | null;
+}
+
+const RECORDED_CAPACITY = 16;
+let bindingCounter = 0;
+
 /**
- * Subscribes to an adapter, queues inbound data (bounded) and flushes it to
- * React state at most once per `flushIntervalMs`. Each item gets a receipt
- * time from the monotonic clock. A separate health timer re-evaluates
- * freshness; it commits only when health changes.
+ * Subscribes to an adapter and publishes its data into React state.
+ *
+ * Telemetry path (never blocked by commands, I4): frames, events, drop
+ * notices and lifecycle events enter one ordered, bounded queue tagged with
+ * their connection id and a monotonic receipt time. Lifecycle events, events
+ * and safety-relevant frames flush immediately; routine frames flush on the
+ * UI_FLUSH_INTERVAL_MS tick. A health timer re-evaluates freshness.
+ *
+ * Command path: `send` checks the availability policy synchronously against
+ * an up-to-date mirror of the reducer state, registers the command with a
+ * request id and a timeout, and settles it with the first of: acknowledgement,
+ * timeout, its connection closing, or its session being replaced.
  */
 export function TelemetryProvider({
   adapter,
   flushIntervalMs = UI_FLUSH_INTERVAL_MS,
   staleAfterMs = DEFAULT_STALE_AFTER_MS,
+  commandTimeoutMs = COMMAND_ACK_TIMEOUT_MS,
   now = defaultNow,
   children,
 }: TelemetryProviderProps) {
-  const [state, dispatch] = useReducer(dashboardReducer, adapter.source, initDashboardState);
-  const queueRef = useRef<QueueItem[]>([]);
-  const inFlight = useRef(new Set<string>());
-  /** While a reset is in flight, urgent items wait so the reset's own events are not cleared with old data. */
-  const holdUrgent = useRef(false);
-  const flushRef = useRef<() => void>(() => undefined);
+  const [state, reactDispatch] = useReducer(dashboardReducer, adapter.source, initDashboardState);
+  /** Synchronous mirror of the reducer state, used by the command guard. */
+  const mirror = useRef<DashboardState>(state);
+  const bindingRef = useRef<Binding | null>(null);
+  const lastStamp = useRef(-Infinity);
+  const requestSeq = useRef(0);
+
+  const apply = useCallback((action: DashboardAction) => {
+    mirror.current = dashboardReducer(mirror.current, action);
+    reactDispatch(action);
+  }, []);
+
+  /** Monotonic receipt clock. */
+  const stamp = useCallback(() => {
+    lastStamp.current = Math.max(lastStamp.current, now());
+    return lastStamp.current;
+  }, [now]);
+
+  const finalize = useCallback(
+    (b: Binding, key: string, requestId: string, outcome: CommandOutcomeKind, reason?: string): boolean => {
+      const entry = b.pending.get(key);
+      if (!entry || entry.requestId !== requestId) return false;
+      clearTimeout(entry.timer);
+      b.pending.delete(key);
+      b.recorded.set(requestId, outcome);
+      if (b.recorded.size > RECORDED_CAPACITY) {
+        const oldest = b.recorded.keys().next().value;
+        if (oldest !== undefined) b.recorded.delete(oldest);
+      }
+      if (!b.dead) apply({ type: 'COMMAND_DONE', requestId, key, label: entry.label, outcome, reason, timeoutMs: commandTimeoutMs });
+      entry.settle(outcome === 'accepted' ? { outcome, requestId } : { outcome, reason: reason ?? outcome, requestId });
+      return true;
+    },
+    [apply, commandTimeoutMs],
+  );
 
   useEffect(() => {
-    const queue = queueRef.current;
-    let lastFrame: TelemetryFrame | null = null;
+    bindingCounter += 1;
+    const b: Binding = { id: bindingCounter, adapter, dead: false, queue: [], pending: new Map(), recorded: new Map(), lastFrame: null };
+    bindingRef.current = b;
+    apply({ type: 'BIND', source: adapter.source });
+
     const flush = () => {
-      if (queue.length === 0) return;
-      dispatch({ type: 'BATCH', items: queue.splice(0) });
+      if (b.dead || b.queue.length === 0) return;
+      apply({ type: 'BATCH', items: b.queue.splice(0) });
     };
     const push = (item: QueueItem, urgent: boolean) => {
-      queue.push(item);
-      if (queue.length > FRAME_QUEUE_CAPACITY) queue.splice(0, queue.length - FRAME_QUEUE_CAPACITY);
-      // Safety-relevant changes bypass the routine flush tick (see UI_FLUSH_INTERVAL_MS).
-      if (urgent && !holdUrgent.current) flush();
+      if (b.dead) return;
+      b.queue.push(item);
+      if (b.queue.length > FRAME_QUEUE_CAPACITY) b.queue.splice(0, b.queue.length - FRAME_QUEUE_CAPACITY);
+      if (urgent) flush();
     };
+
+    const onLifecycle = (e: LifecycleEvent) => {
+      if (b.dead) return;
+      // Settle commands whose connection or session this event ends (outcome unknown).
+      for (const entry of [...b.pending.values()]) {
+        if (e.type === 'disconnected' && entry.connectionId === e.connectionId) {
+          finalize(b, entry.key, entry.requestId, 'unknown', 'connection closed before acknowledgement');
+        } else if ((e.type === 'connecting' || e.type === 'connected') && e.connectionId > entry.connectionId) {
+          finalize(b, entry.key, entry.requestId, 'unknown', 'connection replaced before acknowledgement');
+        } else if (e.type === 'session' && e.sessionId !== entry.sessionId && entry.type !== 'RESET_SCENARIO') {
+          finalize(b, entry.key, entry.requestId, 'unknown', 'telemetry session changed before acknowledgement');
+        }
+      }
+      b.lastFrame = null;
+      push({ kind: 'lifecycle', event: e }, true);
+    };
+
     const unsubs = [
-      adapter.onFrame((frame) => {
-        const urgent = isSafetyRelevantChange(lastFrame, frame);
-        lastFrame = frame;
-        push({ kind: 'frame', frame, receivedAtMs: now() }, urgent);
+      adapter.onLifecycle(onLifecycle),
+      adapter.onFrame((frame, meta) => {
+        if (b.dead) return;
+        const urgent = isSafetyRelevantChange(b.lastFrame, frame);
+        b.lastFrame = frame;
+        push({ kind: 'frame', frame, connectionId: meta.connectionId, receivedAtMs: stamp() }, urgent);
       }),
-      adapter.onEvent((event) => push({ kind: 'event', event }, true)),
-      adapter.onDroppedFrame((reason, total) => push({ kind: 'dropped', reason, total, receivedAtMs: now() }, false)),
-      adapter.onStatus((status) => {
-        flush();
-        dispatch({ type: 'STATUS', status });
-      }),
+      adapter.onEvent((event, meta) => push({ kind: 'event', event, connectionId: meta.connectionId }, true)),
+      adapter.onDroppedFrame((reason, total, meta) => push({ kind: 'dropped', reason, total, connectionId: meta.connectionId, receivedAtMs: stamp() }, false)),
     ];
-    flushRef.current = flush;
-    const flushTimer = setInterval(() => {
-      if (!holdUrgent.current) flush();
-    }, flushIntervalMs);
-    const healthTimer = setInterval(() => dispatch({ type: 'HEALTH_CHECK', nowMs: now(), staleAfterMs }), HEALTH_CHECK_INTERVAL_MS);
+    const flushTimer = setInterval(flush, flushIntervalMs);
+    const healthTimer = setInterval(() => {
+      if (!b.dead) apply({ type: 'HEALTH_CHECK', nowMs: stamp(), staleAfterMs });
+    }, HEALTH_CHECK_INTERVAL_MS);
     adapter.connect();
-    dispatch({ type: 'STATUS', status: adapter.status });
     return () => {
       clearInterval(flushTimer);
       clearInterval(healthTimer);
       for (const u of unsubs) u();
       adapter.disconnect();
-      queue.length = 0;
+      // Abandon this binding: pending commands settle as unknown, late callbacks are ignored.
+      b.dead = true;
+      for (const entry of [...b.pending.values()]) finalize(b, entry.key, entry.requestId, 'unknown', 'dashboard disconnected from the adapter');
+      b.queue.length = 0;
+      if (bindingRef.current === b) bindingRef.current = null;
     };
-  }, [adapter, flushIntervalMs, staleAfterMs, now]);
+  }, [adapter, flushIntervalMs, staleAfterMs, apply, finalize, stamp]);
 
   const send = useCallback(
-    async (cmd: DashboardCommand): Promise<CommandResult> => {
+    (cmd: DashboardCommand): Promise<CommandOutcome> => {
+      const b = bindingRef.current;
+      if (!b || b.dead || b.adapter !== adapter) return Promise.resolve({ outcome: 'blocked', reason: 'no active adapter', requestId: null });
       const key = commandKey(cmd);
-      // Synchronous guard: repeats of an in-flight command (for example a burst of
-      // clicks before React disables the button) are neither executed nor logged.
-      if (inFlight.current.has(key)) return DUPLICATE_IN_FLIGHT;
-      inFlight.current.add(key);
-      const isReset = cmd.type === 'RESET_SCENARIO';
-      if (isReset) {
-        // Deliver everything from before the reset, then hold urgent flushes so the
-        // reset's own events are not wiped by the RESET dispatch below.
-        flushRef.current();
-        holdUrgent.current = true;
-      }
-      dispatch({ type: 'COMMAND_PENDING', key });
-      let result: CommandResult;
+      // Synchronous guard against the latest state (not the last render), so rapid
+      // clicks before React re-renders cannot bypass it.
+      const s = mirror.current;
+      const health = deriveHealth(s, stamp(), staleAfterMs);
+      const verdict = commandAvailability(cmd, {
+        health,
+        status: s.status,
+        open: s.lifecycle.open,
+        currentState: health === 'live' && isCurrent(s) && s.latest ? s.latest.supervisor.state : null,
+        pendingKeys: [...b.pending.keys()],
+      });
+      if (!verdict.allowed) return Promise.resolve({ outcome: 'blocked', reason: verdict.reason, requestId: null });
+
+      requestSeq.current += 1;
+      const requestId = `cmd-${b.id}-${requestSeq.current}`;
+      const label = commandLabel(cmd);
+      let settle: (o: CommandOutcome) => void = () => undefined;
+      const result = new Promise<CommandOutcome>((resolve) => {
+        settle = resolve;
+      });
+      const entry: PendingCommand = {
+        requestId,
+        key,
+        type: cmd.type,
+        label,
+        connectionId: s.lifecycle.connectionId,
+        sessionId: s.lifecycle.sessionId,
+        timer: setTimeout(() => finalize(b, key, requestId, 'timed-out'), commandTimeoutMs),
+        settle,
+      };
+      b.pending.set(key, entry);
+      apply({ type: 'COMMAND_PENDING', requestId, key });
+
+      let ack: Promise<{ ok: boolean; reason?: string }>;
       try {
-        result = await adapter.sendCommand(cmd);
+        ack = adapter.sendCommand(cmd);
       } catch (e) {
-        result = { ok: false, reason: e instanceof Error ? e.message : 'Unknown error' };
-      } finally {
-        inFlight.current.delete(key);
+        ack = Promise.resolve({ ok: false, reason: e instanceof Error ? e.message : 'Unknown error' });
       }
-      if (isReset) {
-        if (result.ok) dispatch({ type: 'RESET' });
-        holdUrgent.current = false;
-        flushRef.current();
-      }
-      dispatch({ type: 'COMMAND_DONE', key, label: commandLabel(cmd), result });
+      ack.then(
+        (r) => r,
+        (e: unknown) => ({ ok: false, reason: e instanceof Error ? e.message : 'Unknown error' }),
+      ).then((r) => {
+        const outcome: CommandOutcomeKind = r.ok ? 'accepted' : 'rejected';
+        if (finalize(b, key, requestId, outcome, r.ok ? undefined : r.reason)) return;
+        // Late or obsolete acknowledgement: never changes the recorded outcome (I7).
+        const recorded = b.recorded.get(requestId);
+        if (!b.dead && recorded) apply({ type: 'COMMAND_LATE', requestId, key, label, recorded });
+      });
       return result;
     },
-    [adapter],
+    [adapter, apply, finalize, stamp, staleAfterMs, commandTimeoutMs],
   );
 
   const commands = useMemo<CommandsApi>(() => ({ send, now, staleAfterMs }), [send, now, staleAfterMs]);

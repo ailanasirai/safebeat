@@ -1,77 +1,112 @@
 /**
- * Telemetry frame ordering policy (PROVISIONAL, part of the schemaVersion 0 contract).
+ * Telemetry lifecycle and frame acceptance policy (PROVISIONAL, D02, DR14).
  *
- * The dashboard is an observer. It must never let an older frame replace a
- * newer one, because that could show NORMAL after the supervisor reported
- * SAFE STOP.
+ * The dashboard is an observer. An older or unauthorized frame must never
+ * replace a newer one, because that could show NORMAL after the supervisor
+ * reported SAFE STOP.
  *
- * Policy:
- * 1. Ordering is per stream. A stream is (source, sessionId). The UI shows
- *    one source at a time, so the stream key is effectively the session id.
- * 2. Within a session a frame is accepted only if seq is strictly greater
- *    than the last accepted seq AND tMs is not lower than the last accepted
- *    tMs. Equal seq means duplicate. Lower seq means out of order. Higher
- *    seq with lower tMs is inconsistent (time regression).
- * 3. A frame with a session id that was never seen starts a new session.
- *    It is accepted with any seq and tMs, and the previous session is retired.
- * 4. Frames from a retired session are always rejected (late delivery after
- *    a reset or producer restart).
- * 5. An intentional reset retires the current session (retireSession). The
- *    producer must then send a new session id. This is how timestamp and seq
- *    resets are handled explicitly.
- * 6. A transport reconnect does not change ordering. If the producer kept
- *    its session, frames continue to be ordered against it. If the producer
- *    restarted, it must use a new session id, so its frames are never
- *    permanently rejected.
+ * Separation of concerns:
+ * - Connection identity: `connectionId` strictly increases per adapter. Only
+ *   the current, open connection can deliver acceptable frames.
+ * - Session authorization: only an adapter lifecycle `session` event on the
+ *   current open connection authorizes a producer session. A telemetry frame
+ *   never authorizes a session, whatever its session id.
+ * - Ordering: within the authorized session, `seq` must strictly increase and
+ *   `tMs` must not decrease.
  *
- * The retired list is bounded (MAX_RETIRED_SESSIONS, oldest dropped first).
+ * No list of old session ids is kept. Nothing is accepted without an explicit
+ * authorization, so old or evicted session ids can never be re-accepted
+ * automatically, and memory is constant.
+ *
+ * The real QNX handshake that would produce `session` events is not agreed
+ * yet; this module defines what the dashboard requires of it.
  */
-import type { TelemetryFrame } from './telemetry';
+import type { TelemetryFrame, TelemetrySource } from './telemetry';
 
-export const FRAME_REJECT_REASONS = ['duplicate', 'out-of-order', 'time-regression', 'retired-session'] as const;
+export type SessionReason = 'initial' | 'reset' | 'restart';
+
+export type LifecycleEvent =
+  | { type: 'connecting'; connectionId: number }
+  | { type: 'connected'; connectionId: number }
+  | { type: 'session'; connectionId: number; sessionId: string; reason: SessionReason }
+  | { type: 'disconnected'; connectionId: number; status: 'idle' | 'lost' | 'error' };
+
+export const FRAME_REJECT_REASONS = [
+  'obsolete-connection',
+  'unauthorized-session',
+  'source-mismatch',
+  'duplicate',
+  'out-of-order',
+  'time-regression',
+] as const;
 export type FrameRejectReason = (typeof FRAME_REJECT_REASONS)[number];
 
-export const MAX_RETIRED_SESSIONS = 32;
-
-export interface FrameOrderState {
+export interface LifecycleState {
+  /** Current (or most recent) connection id; 0 before the first connection. */
+  connectionId: number;
+  open: boolean;
+  /** Authorized producer session on the current connection, or null. */
   sessionId: string | null;
+  /** Last session authorized on any connection (for continuity on reconnect). */
+  lastAuthorizedSessionId: string | null;
   lastSeq: number;
   lastTMs: number;
-  /** Most recent last. Bounded. */
-  retired: readonly string[];
 }
 
-export type OrderDecision =
-  | { accept: true; next: FrameOrderState; newSession: boolean }
-  | { accept: false; reason: FrameRejectReason };
-
-export function initFrameOrder(): FrameOrderState {
-  return { sessionId: null, lastSeq: -Infinity, lastTMs: -Infinity, retired: [] };
+export function initLifecycle(): LifecycleState {
+  return { connectionId: 0, open: false, sessionId: null, lastAuthorizedSessionId: null, lastSeq: -Infinity, lastTMs: -Infinity };
 }
 
-function retire(retired: readonly string[], id: string): string[] {
-  const next = retired.filter((r) => r !== id).concat(id);
-  return next.length > MAX_RETIRED_SESSIONS ? next.slice(next.length - MAX_RETIRED_SESSIONS) : next;
-}
+export type LifecycleOutcome =
+  | { kind: 'ignored' }
+  | { kind: 'connecting'; next: LifecycleState }
+  | { kind: 'opened'; next: LifecycleState }
+  | { kind: 'closed'; next: LifecycleState; status: 'idle' | 'lost' | 'error' }
+  /** `continued`: same session as before; ordering and history continue. */
+  | { kind: 'authorized'; next: LifecycleState; sessionId: string; reason: SessionReason; continued: boolean };
 
-export function checkFrameOrder(state: FrameOrderState, frame: Pick<TelemetryFrame, 'sessionId' | 'seq' | 'tMs'>): OrderDecision {
-  if (state.retired.includes(frame.sessionId)) return { accept: false, reason: 'retired-session' };
-  if (state.sessionId !== frame.sessionId) {
-    const retired = state.sessionId === null ? state.retired : retire(state.retired, state.sessionId);
-    return {
-      accept: true,
-      newSession: state.sessionId !== null,
-      next: { sessionId: frame.sessionId, lastSeq: frame.seq, lastTMs: frame.tMs, retired },
-    };
+/**
+ * Applies a lifecycle event. Events for an older connection, for a closed
+ * connection and duplicate notifications are ignored.
+ */
+export function applyLifecycle(s: LifecycleState, e: LifecycleEvent): LifecycleOutcome {
+  switch (e.type) {
+    case 'connecting':
+      if (e.connectionId <= s.connectionId) return { kind: 'ignored' };
+      return { kind: 'connecting', next: { ...s, connectionId: e.connectionId, open: false, sessionId: null } };
+    case 'connected':
+      if (e.connectionId < s.connectionId || (e.connectionId === s.connectionId && s.open)) return { kind: 'ignored' };
+      return { kind: 'opened', next: { ...s, connectionId: e.connectionId, open: true, sessionId: null } };
+    case 'session': {
+      if (e.connectionId !== s.connectionId || !s.open) return { kind: 'ignored' };
+      if (e.sessionId === s.sessionId) return { kind: 'ignored' };
+      const continued = e.sessionId === s.lastAuthorizedSessionId && e.reason !== 'reset';
+      const next: LifecycleState = continued
+        ? { ...s, sessionId: e.sessionId }
+        : { ...s, sessionId: e.sessionId, lastAuthorizedSessionId: e.sessionId, lastSeq: -Infinity, lastTMs: -Infinity };
+      return { kind: 'authorized', next, sessionId: e.sessionId, reason: e.reason, continued };
+    }
+    case 'disconnected':
+      if (e.connectionId !== s.connectionId) return { kind: 'ignored' };
+      if (!s.open && e.status !== 'error') return { kind: 'ignored' };
+      return { kind: 'closed', next: { ...s, open: false, sessionId: null }, status: e.status };
   }
-  if (frame.seq === state.lastSeq) return { accept: false, reason: 'duplicate' };
-  if (frame.seq < state.lastSeq) return { accept: false, reason: 'out-of-order' };
-  if (frame.tMs < state.lastTMs) return { accept: false, reason: 'time-regression' };
-  return { accept: true, newSession: false, next: { ...state, lastSeq: frame.seq, lastTMs: frame.tMs } };
 }
 
-/** Explicit reset: the current session is retired and the next frame must come from a new session. */
-export function retireSession(state: FrameOrderState): FrameOrderState {
-  if (state.sessionId === null) return state;
-  return { sessionId: null, lastSeq: -Infinity, lastTMs: -Infinity, retired: retire(state.retired, state.sessionId) };
+export type FrameDecision = { accept: true; next: LifecycleState } | { accept: false; reason: FrameRejectReason };
+
+/** Decides whether a frame that arrived on `connectionId` may update authoritative data. */
+export function checkFrame(
+  s: LifecycleState,
+  frame: Pick<TelemetryFrame, 'sessionId' | 'seq' | 'tMs' | 'source'>,
+  connectionId: number,
+  source: TelemetrySource,
+): FrameDecision {
+  if (!s.open || connectionId !== s.connectionId) return { accept: false, reason: 'obsolete-connection' };
+  if (frame.source !== source) return { accept: false, reason: 'source-mismatch' };
+  if (s.sessionId === null || frame.sessionId !== s.sessionId) return { accept: false, reason: 'unauthorized-session' };
+  if (frame.seq === s.lastSeq) return { accept: false, reason: 'duplicate' };
+  if (frame.seq < s.lastSeq) return { accept: false, reason: 'out-of-order' };
+  if (frame.tMs < s.lastTMs) return { accept: false, reason: 'time-regression' };
+  return { accept: true, next: { ...s, lastSeq: frame.seq, lastTMs: frame.tMs } };
 }

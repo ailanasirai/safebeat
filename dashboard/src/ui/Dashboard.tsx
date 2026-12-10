@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from 'react';
 import { EVENT_CAPACITY } from '@/domain/constants';
 import type { FaultKind } from '@/domain/telemetry';
+import { commandAvailability, faultGroupAvailability, type PolicyInputs } from '@/state/commandPolicy';
 import { useCommands, useDashboardState } from '@/state/hooks';
 import { Footer } from './layout/Footer';
 import { Header } from './layout/Header';
@@ -35,6 +36,19 @@ export function Dashboard() {
   const activeFaults = frame?.activeFaults ?? [];
   const naiveDown = frame?.naive.status === 'CONTROL_LOOP_DOWN';
 
+  // Availability policy (D02, DR14.12): the same rules the provider enforces synchronously.
+  const policy: PolicyInputs = {
+    health: state.health,
+    status: state.status,
+    open: state.lifecycle.open,
+    currentState: !historical && frame ? frame.supervisor.state : null,
+    pendingKeys: state.pending,
+  };
+  const faults = faultGroupAvailability(policy);
+  const recover = commandAvailability({ type: 'REQUEST_RECOVERY' }, { ...policy, pendingKeys: policy.pendingKeys.filter((k) => k !== 'REQUEST_RECOVERY') });
+  const clear = commandAvailability({ type: 'CLEAR_FAULTS' }, { ...policy, pendingKeys: policy.pendingKeys.filter((k) => k !== 'CLEAR_FAULTS') });
+  const reset = commandAvailability({ type: 'RESET_SCENARIO' }, { ...policy, pendingKeys: policy.pendingKeys.filter((k) => k !== 'RESET_SCENARIO') });
+
   const onInject = useCallback((fault: FaultKind) => void send({ type: 'INJECT_FAULT', fault }), [send]);
   const onRecover = useCallback(() => void send({ type: 'REQUEST_RECOVERY' }), [send]);
   const onClear = useCallback(() => void send({ type: 'CLEAR_FAULTS' }), [send]);
@@ -66,7 +80,14 @@ export function Dashboard() {
           <SupervisorPanel frame={frame} mock={mock} historical={historical} />
         </div>
         <div className="lg:col-span-5" data-panel="faults">
-          <FaultControls activeFaults={activeFaults} pending={state.pending} connected={connected} error={state.lastError} onInject={onInject} />
+          <FaultControls
+            activeFaults={activeFaults}
+            pending={state.pending}
+            connected={faults.allowed}
+            unavailableReason={faults.allowed ? undefined : faults.reason}
+            error={state.lastError}
+            onInject={onInject}
+          />
         </div>
         <div className="lg:col-span-3" data-panel="recovery">
           <RecoveryControls
@@ -74,6 +95,10 @@ export function Dashboard() {
             faultsActive={activeFaults.length > 0 || naiveDown}
             activeFaults={activeFaults}
             connected={connected}
+            recoverAllowed={recover.allowed || recover.reason === 'Recover is available in SAFE STOP'}
+            recoverBlockedReason={recover.allowed ? undefined : recover.reason}
+            clearAllowed={clear.allowed}
+            resetAllowed={reset.allowed}
             pending={state.pending}
             onRecover={onRecover}
             onClearFaults={onClear}

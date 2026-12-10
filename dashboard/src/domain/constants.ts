@@ -59,6 +59,13 @@ export const CHART_REFRESH_INTERVAL_MS = 250;
  * with VITE_TELEMETRY_STALE_MS (100 to 60000).
  */
 export const DEFAULT_STALE_AFTER_MS = 500;
+/**
+ * Command acknowledgement timeout (D02, DR14.10). A command with no
+ * acknowledgement within this time is recorded as timed-out (outcome
+ * unknown) and is never retried automatically. Provisional value.
+ */
+export const COMMAND_ACK_TIMEOUT_MS = 5000;
+
 /** How often freshness is re-evaluated. A change commits only when health changes. */
 export const HEALTH_CHECK_INTERVAL_MS = 100;
 

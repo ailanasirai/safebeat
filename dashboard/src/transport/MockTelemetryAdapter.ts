@@ -55,11 +55,13 @@ export class MockTelemetryAdapter extends AdapterBase {
 
   connect(): void {
     if (this.timer !== null) return;
-    this.setStatus('connecting');
+    this.beginConnection();
     this.startedAt = this.now();
     this.stepsDone = 0;
     this.timer = setInterval(() => this.onTimer(), this.tickMs);
-    this.setStatus('connected');
+    this.markConnected();
+    // The mock is its own producer, so it can vouch for its session directly.
+    this.authorizeSession(this.player.sessionId, 'initial');
   }
 
   disconnect(): void {
@@ -67,7 +69,7 @@ export class MockTelemetryAdapter extends AdapterBase {
       clearInterval(this.timer);
       this.timer = null;
     }
-    this.setStatus('idle');
+    this.endConnection('idle');
   }
 
   /** Advance exactly one tick. Public for deterministic tests. */
@@ -106,6 +108,8 @@ export class MockTelemetryAdapter extends AdapterBase {
       return Promise.resolve({ ok: false, reason: 'Not connected' });
     }
     const { result, events } = this.player.apply(cmd);
+    // A reset is a lifecycle transition: authorize the new session before its events and frames.
+    if (result.ok && cmd.type === 'RESET_SCENARIO') this.authorizeSession(this.player.sessionId, 'reset');
     for (const e of events) this.ingestEvent(e);
     return Promise.resolve(result);
   }

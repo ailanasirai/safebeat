@@ -19,11 +19,14 @@ export class QnxTelemetryAdapter extends AdapterBase {
   }
 
   connect(): void {
-    this.setStatus('error');
+    // Stub: the attempt fails at once. A real adapter would open the bridge, run the
+    // (to be agreed) handshake and only then call markConnected() and authorizeSession().
+    this.beginConnection();
+    this.endConnection('error');
   }
 
   disconnect(): void {
-    this.setStatus('idle');
+    this.endConnection('idle');
   }
 
   sendCommand(cmd: DashboardCommand): Promise<CommandResult> {

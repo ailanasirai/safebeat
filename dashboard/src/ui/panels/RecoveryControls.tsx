@@ -11,6 +11,12 @@ export interface RecoveryControlsProps {
   /** Reported active faults, used to explain what Recover will and will not clear. */
   activeFaults?: readonly FaultKind[];
   connected: boolean;
+  /** Availability policy results (D02). Default: allowed. */
+  recoverAllowed?: boolean;
+  clearAllowed?: boolean;
+  resetAllowed?: boolean;
+  /** Explanation shown when Recover is blocked by the policy. */
+  recoverBlockedReason?: string;
   pending: readonly string[];
   onRecover(): void;
   onClearFaults(): void;
@@ -22,17 +28,26 @@ export const RecoveryControls = memo(function RecoveryControls({
   faultsActive,
   activeFaults = [],
   connected,
+  recoverAllowed = true,
+  clearAllowed = true,
+  resetAllowed = true,
+  recoverBlockedReason,
   pending,
   onRecover,
   onClearFaults,
   onReset,
 }: RecoveryControlsProps) {
   const [confirming, setConfirming] = useState(false);
-  const canRecover = connected && state === 'SAFE_STOP' && !pending.includes('REQUEST_RECOVERY');
-  const canClear = connected && faultsActive && !pending.includes('CLEAR_FAULTS');
-  const canReset = connected && !pending.includes('RESET_SCENARIO');
+  const canRecover = connected && recoverAllowed && state === 'SAFE_STOP' && !pending.includes('REQUEST_RECOVERY');
+  const canClear = connected && clearAllowed && faultsActive && !pending.includes('CLEAR_FAULTS');
+  const canReset = connected && resetAllowed && !pending.includes('RESET_SCENARIO');
 
-  const hint = state === 'SAFE_STOP' ? recoveryHint(activeFaults) : 'Recover is available in SAFE STOP.';
+  const hint =
+    state === 'SAFE_STOP'
+      ? recoverAllowed
+        ? recoveryHint(activeFaults)
+        : `Recover unavailable: ${recoverBlockedReason ?? 'telemetry is not live'}.`
+      : 'Recover is available in SAFE STOP.';
   const handleReset = () => {
     if (faultsActive && !confirming) {
       setConfirming(true);

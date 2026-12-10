@@ -1,14 +1,14 @@
 import { CHART_REFRESH_INTERVAL_MS, EVENT_CAPACITY, HISTORY_CAPACITY } from '@/domain/constants';
-import { checkFrameOrder, FRAME_REJECT_REASONS, initFrameOrder, retireSession, type FrameOrderState, type FrameRejectReason } from '@/domain/ordering';
-import type {
-  CommandResult,
-  ConnectionStatus,
-  DashboardCommand,
-  SafetyEvent,
-  Severity,
-  TelemetryFrame,
-  TelemetrySource,
-} from '@/domain/telemetry';
+import {
+  applyLifecycle,
+  checkFrame,
+  FRAME_REJECT_REASONS,
+  initLifecycle,
+  type FrameRejectReason,
+  type LifecycleEvent,
+  type LifecycleState,
+} from '@/domain/ordering';
+import type { ConnectionStatus, DashboardCommand, SafetyEvent, Severity, TelemetryFrame, TelemetrySource } from '@/domain/telemetry';
 import { assertNever } from '@/domain/assertNever';
 import { appendBounded, prependBounded } from './appendBounded';
 
@@ -23,23 +23,30 @@ export interface HistorySample {
 
 /**
  * Telemetry health, kept separate from connection status and from the reported supervisor state:
- * - live: connected, and a valid in-order frame arrived within the freshness limit.
- * - stale: connected, but no accepted frame within the limit (silence or only rejected replays).
- * - invalid: connected, but only malformed frames arrived within the limit.
- * - no-data: connected, and no frame has been accepted yet.
+ * - live: the link is open and a frame of the authorized session was accepted on the
+ *   current connection within the freshness limit.
+ * - stale: open, earlier values exist, but nothing fresh on this connection/session.
+ * - invalid: open, but only malformed frames arrived since the last accepted one.
+ * - no-data: open, and nothing has been accepted yet.
  * - disconnected: link idle, connecting or lost.
  * - unavailable: the telemetry source reported an error.
- * Only `live` means the displayed supervisor state is current. In every other
- * case the last reported values are historical. The dashboard never
- * synthesises a supervisor state.
+ * Only `live` means the displayed supervisor state is current. The dashboard
+ * never synthesises a supervisor state.
  */
 export type TelemetryHealth = 'live' | 'stale' | 'invalid' | 'no-data' | 'disconnected' | 'unavailable';
 
-/** `receivedAtMs` comes from the provider's monotonic clock when the item arrived. */
+export type CommandOutcomeKind = 'accepted' | 'rejected' | 'timed-out' | 'unknown';
+
+/**
+ * Items in the ordered telemetry queue. `connectionId` is the adapter
+ * connection the item arrived on; `receivedAtMs` comes from the provider's
+ * monotonic clock.
+ */
 export type QueueItem =
-  | { kind: 'frame'; frame: TelemetryFrame; receivedAtMs?: number }
-  | { kind: 'event'; event: SafetyEvent }
-  | { kind: 'dropped'; reason: string; total: number; receivedAtMs?: number };
+  | { kind: 'frame'; frame: TelemetryFrame; connectionId: number; receivedAtMs: number }
+  | { kind: 'event'; event: SafetyEvent; connectionId: number }
+  | { kind: 'dropped'; reason: string; total: number; connectionId: number; receivedAtMs: number }
+  | { kind: 'lifecycle'; event: LifecycleEvent };
 
 interface Coalesce {
   key: string;
@@ -50,27 +57,32 @@ interface Coalesce {
 
 export interface DashboardState {
   source: TelemetrySource;
+  /** Link status, derived from lifecycle events. */
   status: ConnectionStatus;
   health: TelemetryHealth;
+  /** Connection and session authorization (domain/ordering.ts). */
+  lifecycle: LifecycleState;
   /** Latest accepted frame. When health is not 'live' it is historical. */
   latest: TelemetryFrame | null;
   /** Provider clock time when `latest` was accepted. */
   lastValidAtMs: number | null;
-  /** Malformed frames received since the last accepted frame. */
+  /** Connection on which `latest` was accepted. Freshness only counts on that connection. */
+  acceptedConnectionId: number | null;
+  /** Malformed frames on the current connection since the last accepted frame. */
   invalidSinceValid: number;
   history: HistorySample[];
-  /** Copy of `history` refreshed at most every CHART_REFRESH_INTERVAL_MS (SB-005). */
+  /** Copy of `history` refreshed at most every CHART_REFRESH_INTERVAL_MS. */
   chartHistory: HistorySample[];
   chartUpdatedAtMs: number | null;
   /** Newest first. */
   events: SafetyEvent[];
   /** Malformed frames (failed validation), as counted by the adapter. */
   droppedFrames: number;
-  /** Well-formed frames rejected by the ordering policy, by reason. */
+  /** Well-formed frames rejected by the lifecycle policy, by reason. */
   rejectedFrames: Record<FrameRejectReason, number>;
-  order: FrameOrderState;
-  /** Reject reasons already logged in this session (first occurrence only). */
+  /** Reject reasons already logged since the last connection or authorization. */
   rejectionLogged: FrameRejectReason[];
+  /** Keys of commands awaiting acknowledgement. */
   pending: string[];
   lastError: string | null;
   localEventCounter: number;
@@ -78,12 +90,13 @@ export interface DashboardState {
 }
 
 export type DashboardAction =
-  | { type: 'BATCH'; items: QueueItem[] }
-  | { type: 'STATUS'; status: ConnectionStatus }
+  | { type: 'BATCH'; items: readonly QueueItem[] }
+  /** A new provider binding (mount or adapter replacement): lifecycle starts over. */
+  | { type: 'BIND'; source: TelemetrySource }
   | { type: 'HEALTH_CHECK'; nowMs: number; staleAfterMs: number }
-  | { type: 'COMMAND_PENDING'; key: string }
-  | { type: 'COMMAND_DONE'; key: string; label: string; result: CommandResult }
-  | { type: 'RESET' };
+  | { type: 'COMMAND_PENDING'; requestId: string; key: string }
+  | { type: 'COMMAND_DONE'; requestId: string; key: string; label: string; outcome: CommandOutcomeKind; reason?: string; timeoutMs?: number }
+  | { type: 'COMMAND_LATE'; requestId: string; key: string; label: string; recorded: CommandOutcomeKind };
 
 export function commandKey(cmd: DashboardCommand): string {
   return cmd.type === 'INJECT_FAULT' ? `${cmd.type}:${cmd.fault}` : cmd.type;
@@ -97,8 +110,10 @@ export function initDashboardState(source: TelemetrySource): DashboardState {
     source,
     status: 'idle',
     health: 'disconnected',
+    lifecycle: initLifecycle(),
     latest: null,
     lastValidAtMs: null,
+    acceptedConnectionId: null,
     invalidSinceValid: 0,
     history: [],
     chartHistory: [],
@@ -106,7 +121,6 @@ export function initDashboardState(source: TelemetrySource): DashboardState {
     events: [],
     droppedFrames: 0,
     rejectedFrames: zeroRejected(),
-    order: initFrameOrder(),
     rejectionLogged: [],
     pending: [],
     lastError: null,
@@ -126,33 +140,48 @@ function toSample(f: TelemetryFrame): HistorySample {
   };
 }
 
-/** Health from status, data and time. Pure. */
-export function deriveHealth(s: Pick<DashboardState, 'status' | 'latest' | 'lastValidAtMs' | 'invalidSinceValid'>, nowMs: number, staleAfterMs: number): TelemetryHealth {
-  if (s.status === 'error') return 'unavailable';
-  if (s.status !== 'connected') return 'disconnected';
-  if (!s.latest) return s.invalidSinceValid > 0 ? 'invalid' : 'no-data';
-  if (s.lastValidAtMs === null || nowMs - s.lastValidAtMs > staleAfterMs) return s.invalidSinceValid > 0 ? 'invalid' : 'stale';
-  return 'live';
+type HealthInputs = Pick<DashboardState, 'status' | 'lifecycle' | 'latest' | 'lastValidAtMs' | 'acceptedConnectionId' | 'invalidSinceValid'>;
+
+/** True when `latest` belongs to the authorized session and the current open connection. */
+export function isCurrent(s: HealthInputs): boolean {
+  return (
+    s.lifecycle.open &&
+    s.latest !== null &&
+    s.lifecycle.sessionId !== null &&
+    s.latest.sessionId === s.lifecycle.sessionId &&
+    s.acceptedConnectionId === s.lifecycle.connectionId
+  );
 }
 
-/** Statuses for which a just-connected link is historical until fresh data arrives. */
-function healthForStatus(status: ConnectionStatus, hasData: boolean): TelemetryHealth {
-  if (status === 'error') return 'unavailable';
-  if (status !== 'connected') return 'disconnected';
-  return hasData ? 'stale' : 'no-data';
+/** Health from lifecycle, data and time. Pure. */
+export function deriveHealth(s: HealthInputs, nowMs: number, staleAfterMs: number): TelemetryHealth {
+  if (s.status === 'error') return 'unavailable';
+  if (!s.lifecycle.open) return 'disconnected';
+  if (isCurrent(s) && s.lastValidAtMs !== null && nowMs - s.lastValidAtMs <= staleAfterMs) return 'live';
+  if (s.invalidSinceValid > 0) return 'invalid';
+  return s.latest === null ? 'no-data' : 'stale';
+}
+
+/** Health right after a lifecycle change, before any new frame (no time needed: never live). */
+function healthWithoutFreshFrame(s: HealthInputs): TelemetryHealth {
+  if (s.status === 'error') return 'unavailable';
+  if (!s.lifecycle.open) return 'disconnected';
+  if (s.invalidSinceValid > 0) return 'invalid';
+  return s.latest === null ? 'no-data' : 'stale';
 }
 
 const REJECT_TEXT: Record<FrameRejectReason, string> = {
+  'obsolete-connection': 'frame from a closed or earlier connection',
+  'unauthorized-session': 'frame from a session that is not authorized',
+  'source-mismatch': 'frame whose source does not match the adapter',
   duplicate: 'duplicate frame (same seq)',
   'out-of-order': 'out-of-order frame (older seq)',
   'time-regression': 'frame with time running backwards',
-  'retired-session': 'frame from an ended telemetry session',
 };
 
 /**
  * Adds a local event. Identical consecutive messages with the same coalesce
- * key update the newest entry with a repeat count instead of adding entries
- * (SB-006: no flooding).
+ * key update the newest entry with a repeat count instead of adding entries.
  */
 function addLocalEvent(state: DashboardState, severity: Severity, message: string, coalesceKey: string | null, tMs: number): DashboardState {
   const c = state.coalesce;
@@ -186,59 +215,104 @@ function maybeRefreshChart(state: DashboardState, nowMs: number | null, minGapMs
 const CHART_MIN_GAP_MS = CHART_REFRESH_INTERVAL_MS * 0.9;
 const CHART_IDLE_REFRESH_MS = CHART_REFRESH_INTERVAL_MS * 2;
 
-const STATUS_MESSAGE: Partial<Record<ConnectionStatus, [Severity, string]>> = {
-  connected: ['info', 'Telemetry connected'],
-  lost: ['critical', 'Telemetry connection lost'],
-  error: ['critical', 'Telemetry source unavailable'],
-};
+const tOf = (s: DashboardState) => s.latest?.tMs ?? 0;
+
+function applyLifecycleItem(state: DashboardState, e: LifecycleEvent): DashboardState {
+  const out = applyLifecycle(state.lifecycle, e);
+  switch (out.kind) {
+    case 'ignored':
+      return state;
+    case 'connecting': {
+      const s = { ...state, lifecycle: out.next, status: 'connecting' as const };
+      return { ...s, health: healthWithoutFreshFrame(s) };
+    }
+    case 'opened': {
+      let s: DashboardState = { ...state, lifecycle: out.next, status: 'connected', invalidSinceValid: 0, rejectionLogged: [] };
+      s = { ...s, health: healthWithoutFreshFrame(s) };
+      return addLocalEvent(s, 'info', 'Telemetry connected', null, tOf(s));
+    }
+    case 'closed': {
+      let s: DashboardState = { ...state, lifecycle: out.next, status: out.status };
+      s = { ...s, health: healthWithoutFreshFrame(s) };
+      if (out.status === 'lost') return addLocalEvent(s, 'critical', 'Telemetry connection lost', null, tOf(s));
+      if (out.status === 'error') return addLocalEvent(s, 'critical', 'Telemetry source unavailable', null, tOf(s));
+      return s;
+    }
+    case 'authorized': {
+      let s: DashboardState = { ...state, lifecycle: out.next, rejectionLogged: [] };
+      if (out.continued) {
+        s = { ...s, health: healthWithoutFreshFrame(s) };
+        return addLocalEvent(s, 'info', `Telemetry session ${out.sessionId} resumed on connection ${e.connectionId}`, null, tOf(s));
+      }
+      // New session: its timing history starts over. An operator reset also starts a new event log.
+      s = { ...s, history: [], chartHistory: [], chartUpdatedAtMs: null, coalesce: null, events: out.reason === 'reset' ? [] : s.events };
+      s = { ...s, health: healthWithoutFreshFrame(s) };
+      return addLocalEvent(s, 'info', `Telemetry session ${out.sessionId} authorized (${out.reason}); timing history restarted`, null, 0);
+    }
+    default:
+      return assertNever(out);
+  }
+}
 
 function applyBatch(state: DashboardState, items: readonly QueueItem[]): DashboardState {
   let s = state;
   let samples: HistorySample[] = [];
-  let history = s.history;
   let lastReceived: number | null = null;
-  let accepted = false;
 
   const flushSamples = () => {
-    if (samples.length) history = appendBounded(history, samples, HISTORY_CAPACITY);
+    if (samples.length) s = { ...s, history: appendBounded(s.history, samples, HISTORY_CAPACITY) };
     samples = [];
   };
 
   for (const item of items) {
-    if (item.kind === 'frame') {
-      const decision = checkFrameOrder(s.order, item.frame);
-      if (!decision.accept) {
-        const reason = decision.reason;
-        s = { ...s, rejectedFrames: { ...s.rejectedFrames, [reason]: s.rejectedFrames[reason] + 1 } };
-        if (!s.rejectionLogged.includes(reason)) {
-          s = { ...s, rejectionLogged: [...s.rejectionLogged, reason] };
-          s = addLocalEvent(s, 'warning', `Rejected ${REJECT_TEXT[reason]}: seq ${item.frame.seq}, session ${item.frame.sessionId}. Further ones are counted, not logged.`, null, s.latest?.tMs ?? 0);
+    switch (item.kind) {
+      case 'lifecycle':
+        flushSamples();
+        s = applyLifecycleItem(s, item.event);
+        break;
+      case 'frame': {
+        const decision = checkFrame(s.lifecycle, item.frame, item.connectionId, s.source);
+        if (!decision.accept) {
+          const reason = decision.reason;
+          s = { ...s, rejectedFrames: { ...s.rejectedFrames, [reason]: s.rejectedFrames[reason] + 1 } };
+          if (!s.rejectionLogged.includes(reason)) {
+            s = { ...s, rejectionLogged: [...s.rejectionLogged, reason] };
+            s = addLocalEvent(s, 'warning', `Rejected ${REJECT_TEXT[reason]}: seq ${item.frame.seq}, session ${item.frame.sessionId}. Further ones are counted, not logged.`, null, tOf(s));
+          }
+          break;
         }
-        continue;
+        lastReceived = item.receivedAtMs;
+        s = {
+          ...s,
+          lifecycle: decision.next,
+          latest: item.frame,
+          lastValidAtMs: item.receivedAtMs,
+          acceptedConnectionId: item.connectionId,
+          invalidSinceValid: 0,
+          health: s.status === 'connected' ? 'live' : s.health,
+        };
+        samples.push(toSample(item.frame));
+        break;
       }
-      if (decision.newSession) {
-        // Telemetry history belongs to one session; a new session starts a new window.
-        samples = [];
-        history = [];
-        s = { ...s, rejectionLogged: [], chartHistory: [], chartUpdatedAtMs: null };
-        s = addLocalEvent(s, 'info', `New telemetry session ${item.frame.sessionId}; timing history restarted`, null, item.frame.tMs);
+      case 'event':
+        // Events from an earlier connection cannot alter the current lifecycle.
+        if (item.connectionId < s.lifecycle.connectionId) break;
+        flushSamples();
+        s = { ...s, events: prependBounded(s.events, [item.event], EVENT_CAPACITY), coalesce: null };
+        break;
+      case 'dropped': {
+        s = { ...s, droppedFrames: Math.max(s.droppedFrames, item.total) };
+        if (!s.lifecycle.open || item.connectionId !== s.lifecycle.connectionId) break;
+        lastReceived = item.receivedAtMs;
+        s = { ...s, invalidSinceValid: s.invalidSinceValid + 1 };
+        s = addLocalEvent(s, 'warning', `Invalid telemetry frame dropped (${item.reason})`, 'dropped', tOf(s));
+        break;
       }
-      accepted = true;
-      if (item.receivedAtMs !== undefined) lastReceived = item.receivedAtMs;
-      s = { ...s, order: decision.next, latest: item.frame, invalidSinceValid: 0, lastValidAtMs: item.receivedAtMs ?? s.lastValidAtMs ?? 0 };
-      samples.push(toSample(item.frame));
-    } else if (item.kind === 'event') {
-      flushSamples();
-      s = { ...s, events: prependBounded(s.events, [item.event], EVENT_CAPACITY), coalesce: null };
-    } else {
-      if (item.receivedAtMs !== undefined) lastReceived = item.receivedAtMs;
-      s = { ...s, droppedFrames: item.total, invalidSinceValid: s.invalidSinceValid + 1 };
-      s = addLocalEvent(s, 'warning', `Invalid telemetry frame dropped (${item.reason})`, 'dropped', s.latest?.tMs ?? 0);
+      default:
+        assertNever(item);
     }
   }
   flushSamples();
-  s = { ...s, history };
-  if (accepted && s.status === 'connected') s = { ...s, health: 'live' };
   return maybeRefreshChart(s, lastReceived, CHART_MIN_GAP_MS);
 }
 
@@ -246,11 +320,10 @@ export function dashboardReducer(state: DashboardState, action: DashboardAction)
   switch (action.type) {
     case 'BATCH':
       return action.items.length === 0 ? state : applyBatch(state, action.items);
-    case 'STATUS': {
-      if (action.status === state.status) return state;
-      const next: DashboardState = { ...state, status: action.status, health: healthForStatus(action.status, state.latest !== null) };
-      const msg = STATUS_MESSAGE[action.status];
-      return msg ? addLocalEvent(next, msg[0], msg[1], null, state.latest?.tMs ?? 0) : next;
+    case 'BIND': {
+      // Keep earlier values as historical; the new binding has no connection or session yet.
+      const s: DashboardState = { ...state, source: action.source, lifecycle: initLifecycle(), status: 'idle', pending: [], invalidSinceValid: 0, rejectionLogged: [] };
+      return { ...s, health: healthWithoutFreshFrame(s) };
     }
     case 'HEALTH_CHECK': {
       const health = deriveHealth(state, action.nowMs, action.staleAfterMs);
@@ -261,19 +334,29 @@ export function dashboardReducer(state: DashboardState, action: DashboardAction)
       return state.pending.includes(action.key) ? state : { ...state, pending: [...state.pending, action.key], lastError: null };
     case 'COMMAND_DONE': {
       const pending = state.pending.filter((k) => k !== action.key);
-      if (action.result.ok) return { ...state, pending };
-      const message = `${action.label} failed: ${action.result.reason}`;
-      return { ...addLocalEvent({ ...state, pending }, 'warning', message, `cmd:${action.key}`, state.latest?.tMs ?? 0), lastError: message };
+      const base = { ...state, pending };
+      switch (action.outcome) {
+        case 'accepted':
+          return base;
+        case 'rejected': {
+          const message = `${action.label} failed: ${action.reason ?? 'rejected'}`;
+          return { ...addLocalEvent(base, 'warning', message, `cmd:${action.key}`, tOf(state)), lastError: message };
+        }
+        case 'timed-out': {
+          const secs = ((action.timeoutMs ?? 0) / 1000).toFixed(1);
+          const message = `${action.label}: no acknowledgement within ${secs} s. Outcome unknown; not retried.`;
+          return { ...addLocalEvent(base, 'warning', message, `cmd:${action.key}`, tOf(state)), lastError: message };
+        }
+        case 'unknown': {
+          const message = `${action.label}: outcome unknown (${action.reason ?? 'no acknowledgement'}). Not retried.`;
+          return { ...addLocalEvent(base, 'warning', message, `cmd:${action.key}`, tOf(state)), lastError: message };
+        }
+        default:
+          return assertNever(action.outcome);
+      }
     }
-    case 'RESET':
-      // Explicit reset: retire the current session so its late frames are rejected.
-      return {
-        ...initDashboardState(state.source),
-        status: state.status,
-        health: healthForStatus(state.status, false),
-        pending: state.pending,
-        order: retireSession(state.order),
-      };
+    case 'COMMAND_LATE':
+      return addLocalEvent(state, 'info', `Late acknowledgement for ${action.label} ignored (already recorded as ${action.recorded})`, `late:${action.key}`, tOf(state));
     default:
       return assertNever(action);
   }

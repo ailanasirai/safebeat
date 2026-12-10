@@ -26,24 +26,21 @@ export interface SeriesPoint {
   v: number | null;
 }
 
-/** Points emitted per bucket at most: lead max, gap, rest max, trailing gap. */
-export const MAX_POINTS_PER_BUCKET = 4;
-
 /**
- * Gap-preserving downsampling for drawing one series.
+ * Gap-preserving downsampling for drawing one series (D01 SB-003, D02 A02-05).
  *
- * Input is split into `buckets` equal chronological buckets. Each bucket emits:
- * - no nulls: its maximum sample, at that sample's time (peaks and
- *   over-target samples survive);
- * - with nulls: the max of the valid samples before the first null, a null
- *   at the first null's time, the max of the valid samples after it, and a
- *   trailing null when the bucket ends in a gap.
+ * Input is split into `buckets` equal chronological buckets. Inside a bucket,
+ * every run of valid samples emits its maximum (at that sample's time), and
+ * every gap emits a null at its first missing sample, plus a second null at
+ * its last missing sample when the bucket ends inside that gap.
  *
- * Guarantees: output is strictly chronological. Every bucket that contains
- * missing data emits a null, so a line never connects two valid points with
- * missing data between them, and nothing is interpolated. The bucket maximum
- * is always kept. Output size is at most buckets * MAX_POINTS_PER_BUCKET.
- * Input at or below `buckets` points is returned unchanged.
+ * Guarantees for any bucket size: output is strictly chronological; every
+ * run of missing data produces a null between the valid runs around it, so a
+ * line never connects two valid points across missing data and nothing is
+ * interpolated; every valid run keeps its maximum, so peaks and over-target
+ * samples survive. Each output point comes from a distinct input sample, so
+ * the output never exceeds the input length. A bucket without gaps emits one
+ * point. Input at or below `buckets` points is returned unchanged.
  */
 export function decimateSeries(points: readonly SeriesPoint[], buckets: number): SeriesPoint[] {
   if (buckets <= 0) return [];
@@ -52,30 +49,33 @@ export function decimateSeries(points: readonly SeriesPoint[], buckets: number):
   const out: SeriesPoint[] = [];
   for (let start = 0; start < points.length; start += size) {
     const end = Math.min(points.length, start + size);
-    let lead: SeriesPoint | null = null;
-    let rest: SeriesPoint | null = null;
-    let firstNull: SeriesPoint | null = null;
-    let lastNull: SeriesPoint | null = null;
+    let runBest: SeriesPoint | null = null;
+    let gapStart: SeriesPoint | null = null;
+    let gapLast: SeriesPoint | null = null;
     for (let i = start; i < end; i++) {
       const p = points[i];
       if (!p) continue;
       if (p.v === null) {
-        if (!firstNull) firstNull = p;
-        lastNull = p;
-      } else if (!firstNull) {
-        if (!lead || (lead.v !== null && p.v > lead.v)) lead = p;
-      } else if (!rest || (rest.v !== null && p.v > rest.v)) {
-        rest = p;
+        if (runBest) {
+          out.push({ t: runBest.t, v: runBest.v });
+          runBest = null;
+        }
+        if (!gapStart) {
+          gapStart = p;
+          out.push({ t: p.t, v: null });
+        }
+        gapLast = p;
+      } else {
+        gapStart = null;
+        gapLast = null;
+        if (!runBest || (runBest.v !== null && p.v > runBest.v)) runBest = p;
       }
     }
-    if (lead) out.push({ t: lead.t, v: lead.v });
-    if (firstNull) out.push({ t: firstNull.t, v: null });
-    if (rest) out.push({ t: rest.t, v: rest.v });
-    if (lastNull && lastNull !== firstNull && (!rest || lastNull.t > rest.t)) out.push({ t: lastNull.t, v: null });
+    if (runBest) out.push({ t: runBest.t, v: runBest.v });
+    if (gapStart && gapLast && gapLast !== gapStart) out.push({ t: gapLast.t, v: null });
   }
   return out;
 }
-
 /** Y-axis upper bound that keeps every sample (including a 200 ms spike) visible. */
 export function niceAxisMax(peak: number | null, floor: number): number {
   const base = Math.max(floor, peak ?? 0) * 1.15;

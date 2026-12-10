@@ -14,7 +14,7 @@ const layer = (from, banned, message) => ({
 });
 
 export default tseslint.config(
-  { ignores: ['dist', 'coverage', 'node_modules'] },
+  { ignores: ['dist', 'coverage', 'node_modules', '.tmp-*'] },
   js.configs.recommended,
   ...tseslint.configs.strict,
   {

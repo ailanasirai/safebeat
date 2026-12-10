@@ -13,12 +13,15 @@ const ICON: Record<FaultKind, typeof Cpu> = {
 export interface FaultControlsProps {
   activeFaults: readonly FaultKind[];
   pending: readonly string[];
+  /** Whether the availability policy allows fault injection now. */
   connected: boolean;
+  /** Policy explanation when not allowed. */
+  unavailableReason?: string;
   error: string | null;
   onInject(fault: FaultKind): void;
 }
 
-export const FaultControls = memo(function FaultControls({ activeFaults, pending, connected, error, onInject }: FaultControlsProps) {
+export const FaultControls = memo(function FaultControls({ activeFaults, pending, connected, unavailableReason, error, onInject }: FaultControlsProps) {
   return (
     <Card title="Fault injection" subtitle="Same fault applied to both designs" icon={<Zap size={14} />} testId="fault-controls">
       <div className="grid gap-2 sm:grid-cols-3 lg:grid-cols-1 xl:grid-cols-3">
@@ -54,7 +57,7 @@ export const FaultControls = memo(function FaultControls({ activeFaults, pending
       </div>
       <p className="mt-2 min-h-4 text-[11px]" role="status">
         {!connected ? (
-          <span className="text-warn">Fault controls unavailable: telemetry not connected.</span>
+          <span className="text-warn">Fault controls unavailable: {unavailableReason ?? 'telemetry not connected'}.</span>
         ) : error ? (
           <span className="text-danger">{error}</span>
         ) : (
