@@ -1,3 +1,4 @@
+import { DEFAULT_STALE_AFTER_MS } from '@/domain/constants';
 import type { TelemetrySource } from '@/domain/telemetry';
 
 export interface AdapterConfig {
@@ -14,6 +15,18 @@ function int(v: unknown, fallback: number, min: number, max: number): number {
   const n = Number(v);
   if (!Number.isInteger(n) || n < min || n > max) return fallback;
   return n;
+}
+
+export interface UiConfig {
+  /** No accepted frame for longer than this marks telemetry STALE. */
+  staleAfterMs: number;
+}
+
+export const DEFAULT_UI_CONFIG: UiConfig = { staleAfterMs: DEFAULT_STALE_AFTER_MS };
+
+/** Parse dashboard (not adapter) settings. Invalid values fall back to defaults. */
+export function readUiConfig(env: Record<string, unknown>): UiConfig {
+  return { staleAfterMs: int(env.VITE_TELEMETRY_STALE_MS, DEFAULT_UI_CONFIG.staleAfterMs, 100, 60_000) };
 }
 
 /** Parse Vite env values. Invalid values fall back to safe defaults (mock). */

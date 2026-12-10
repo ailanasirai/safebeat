@@ -15,6 +15,7 @@ export function makeFrame(overrides: Partial<TelemetryFrame> = {}): TelemetryFra
   return {
     schemaVersion: 0,
     source: 'mock',
+    sessionId: 'test-session-1',
     seq: 1,
     tMs: 1000,
     timing: { ...INITIAL_TIMING },

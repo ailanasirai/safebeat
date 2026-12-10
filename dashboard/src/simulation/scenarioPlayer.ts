@@ -17,7 +17,7 @@
  * - S4 AI termination: no commands, heartbeat age grows. SAFE STOP (R5) at
  *   the heartbeat timeout. The naive loop dies with the AI process.
  */
-import { AI_DELAY_SCENARIO_MS, FAULT_LABEL, INITIAL_TIMING, OVER_TARGET_TOLERANCE_MS, STATE_LABEL } from '@/domain/constants';
+import { AI_DELAY_SCENARIO_MS, FAULT_LABEL, INITIAL_TIMING, STATE_LABEL } from '@/domain/constants';
 import { isInsideCircle, moveToward } from '@/domain/geometry';
 import {
   FAULT_KINDS,
@@ -46,6 +46,11 @@ export const DEGRADED_PERSISTENCE_MS = 2000;
 export const HEALTHY_RETURN_MS = 500;
 /** Scripted: RECOVER re-validation duration. */
 export const RECOVER_DURATION_MS = 1500;
+/**
+ * Scripted: the mock reports a deadline miss when a cycle's period exceeds the
+ * target by more than this. The real definition is an open team question.
+ */
+export const MOCK_DEADLINE_TOLERANCE_MS = 1;
 /** Scripted: CPU overload latency ramp duration. */
 export const CPU_RAMP_MS = 1500;
 
@@ -107,6 +112,8 @@ export class ScenarioPlayer {
   private readonly tickMs: number;
   private readonly timing: TimingTargets;
   private s: PlayerState;
+  /** Incremented on every reset so each run is a new telemetry session. */
+  private epoch = 0;
 
   constructor(opts: ScenarioPlayerOptions) {
     if (!Number.isFinite(opts.tickMs) || opts.tickMs <= 0) throw new Error('tickMs must be positive');
@@ -128,6 +135,11 @@ export class ScenarioPlayer {
     return this.s.tMs;
   }
 
+  /** Telemetry session of the current run. Changes on every reset. */
+  get sessionId(): string {
+    return `mock-${this.seed}-${this.epoch}`;
+  }
+
   /** Advance by one tick and return the next frame plus any scripted events. */
   step(): StepOutput {
     const s = this.s;
@@ -145,6 +157,7 @@ export class ScenarioPlayer {
     const frame: TelemetryFrame = {
       schemaVersion: SCHEMA_VERSION,
       source: 'mock',
+      sessionId: this.sessionId,
       seq: s.seq,
       tMs: s.tMs,
       timing: { ...this.timing },
@@ -187,11 +200,16 @@ export class ScenarioPlayer {
         return { result: { ok: true }, events };
       }
       case 'CLEAR_FAULTS': {
-        if (this.activeFaults.length === 0) return { result: { ok: false, reason: 'No active faults' }, events };
+        if (this.activeFaults.length === 0 && !s.naiveLoopDown) return { result: { ok: false, reason: 'No active faults' }, events };
         this.clearFault('CPU_OVERLOAD');
         this.clearFault('AI_DELAY');
         this.clearFault('AI_TERMINATION');
         events.push(this.event('info', 'operator', 'Faults cleared by operator'));
+        if (s.naiveLoopDown) {
+          // Mock: the naive design has no supervisor, so only the operator restarts it.
+          s.naiveLoopDown = false;
+          events.push(this.event('info', 'naive', 'Naive controller restarted by operator'));
+        }
         return { result: { ok: true }, events };
       }
       case 'REQUEST_RECOVERY': {
@@ -199,12 +217,17 @@ export class ScenarioPlayer {
           return { result: { ok: false, reason: 'Recovery is only available in SAFE STOP' }, events };
         }
         events.push(this.event('info', 'operator', 'Recovery requested by operator'));
-        // Mock: recovery restarts the AI process, which ends an AI termination fault.
+        // Mock: SafeBeat recovery restarts SafeBeat's AI process, which ends its AI termination fault.
+        // The naive controller is a separate design without a supervisor and is not restarted.
         this.clearFault('AI_TERMINATION');
         this.transition('RECOVER', 'AI restart and re-validation', null, events);
+        if (s.naiveLoopDown) {
+          events.push(this.event('warning', 'naive', 'Naive controller: control loop still down (no supervisor to restart it)'));
+        }
         return { result: { ok: true }, events };
       }
       case 'RESET_SCENARIO': {
+        this.epoch += 1;
         this.s = this.initialState();
         events.push(this.event('info', 'operator', 'Scenario reset'));
         return { result: { ok: true }, events };
@@ -238,7 +261,6 @@ export class ScenarioPlayer {
     if (this.s.faultStart[f] === undefined) return;
     this.s.faultStart = Object.fromEntries(Object.entries(this.s.faultStart).filter(([k]) => k !== f));
     if (f === 'AI_TERMINATION') {
-      this.s.naiveLoopDown = false;
       this.s.lastCommandMs = this.s.tMs;
       this.s.lastHeartbeatMs = this.s.tMs;
     }
@@ -373,7 +395,7 @@ export class ScenarioPlayer {
 
   private loopMetrics(p: PathState, period: number, exec: number): LoopMetrics {
     const target = this.timing.controlLoopPeriodMs;
-    if (period > target + OVER_TARGET_TOLERANCE_MS) {
+    if (period > target + MOCK_DEADLINE_TOLERANCE_MS) {
       p.missAccumulator += Math.max(1, this.tickMs / period);
       const whole = Math.floor(p.missAccumulator);
       p.misses += whole;
@@ -412,7 +434,8 @@ export class ScenarioPlayer {
   }
 
   private naiveDriftSpeed(): number {
-    if (this.has('AI_TERMINATION')) return NAIVE_DRIFT_SPEED_MPS.AI_TERMINATION;
+    // A dead naive loop leaves the last velocity command in effect.
+    if (this.s.naiveLoopDown || this.has('AI_TERMINATION')) return NAIVE_DRIFT_SPEED_MPS.AI_TERMINATION;
     if (this.has('AI_DELAY')) return NAIVE_DRIFT_SPEED_MPS.AI_DELAY;
     if (this.has('CPU_OVERLOAD')) return NAIVE_DRIFT_SPEED_MPS.CPU_OVERLOAD;
     return 0;
@@ -457,6 +480,6 @@ export class ScenarioPlayer {
 
   private event(severity: Severity, source: SafetyEvent['source'], message: string): SafetyEvent {
     this.s.eventCounter += 1;
-    return { id: `mock-${this.s.eventCounter}`, tMs: this.s.tMs, severity, source, message };
+    return { id: `mock-${this.epoch}-${this.s.eventCounter}`, tMs: this.s.tMs, severity, source, message };
   }
 }

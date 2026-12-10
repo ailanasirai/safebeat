@@ -14,21 +14,21 @@ const PATH_STATUS_LABEL: Record<PathStatus, string> = {
   CONTROL_LOOP_DOWN: 'Control loop down',
 };
 
-function Verdict({ path, testId }: { path: PathSnapshot; testId: string }) {
+function Verdict({ path, testId, historical }: { path: PathSnapshot; testId: string; historical: boolean }) {
   let icon: ReactNode;
   let text: string;
   let cls: string;
   if (path.insideKeepOut) {
     icon = <OctagonX size={16} aria-hidden="true" />;
-    text = 'KEEP-OUT VIOLATION';
+    text = historical ? 'Last reported: KEEP-OUT VIOLATION' : 'KEEP-OUT VIOLATION';
     cls = 'border-danger bg-danger/15 text-danger';
   } else if (path.status === 'CONTROL_LOOP_DOWN') {
     icon = <PowerOff size={16} aria-hidden="true" />;
-    text = 'CONTROL LOOP DOWN';
+    text = historical ? 'Last reported: CONTROL LOOP DOWN' : 'CONTROL LOOP DOWN';
     cls = 'border-danger/60 bg-danger/10 text-danger';
   } else {
     icon = <CircleCheck size={16} aria-hidden="true" />;
-    text = 'Keep-out zone clear';
+    text = historical ? 'Last reported: keep-out zone clear' : 'Keep-out zone clear';
     cls = 'border-line bg-raised text-ink-muted';
   }
   return (
@@ -87,15 +87,17 @@ function rows(frame: TelemetryFrame): Row[] {
 export interface ComparisonPanelProps {
   frame: TelemetryFrame | null;
   mock: boolean;
+  historical?: boolean;
 }
 
-export const ComparisonPanel = memo(function ComparisonPanel({ frame, mock }: ComparisonPanelProps) {
+export const ComparisonPanel = memo(function ComparisonPanel({ frame, mock, historical = false }: ComparisonPanelProps) {
   return (
     <Card
       title="Naive vs SafeBeat"
       subtitle="Same scenario, same fault, two designs"
       icon={<Columns2 size={14} />}
       mock={mock}
+      stale={historical}
       testId="comparison-panel"
     >
       {!frame ? (
@@ -129,8 +131,8 @@ export const ComparisonPanel = memo(function ComparisonPanel({ frame, mock }: Co
               </tr>
               <tr>
                 <td className="pb-2" />
-                <td className="pb-2 pr-1"><Verdict path={frame.naive} testId="verdict-naive" /></td>
-                <td className="pb-2 pl-1"><Verdict path={frame.safebeat} testId="verdict-safebeat" /></td>
+                <td className="pb-2 pr-1"><Verdict path={frame.naive} testId="verdict-naive" historical={historical} /></td>
+                <td className="pb-2 pl-1"><Verdict path={frame.safebeat} testId="verdict-safebeat" historical={historical} /></td>
               </tr>
             </thead>
             <tbody>

@@ -10,11 +10,14 @@ export default {
         panel: '#111821',
         raised: '#18212c',
         line: '#243140',
-        ink: { DEFAULT: '#e6edf3', muted: '#9aa7b4', faint: '#6b7886' },
+        // faint and muted meet WCAG AA 4.5:1 on surface, panel and raised (tests/regression/contrast.test.ts)
+        ink: { DEFAULT: '#e6edf3', muted: '#9aa7b4', faint: '#8794a2' },
         brand: '#2dd4bf',
         ok: '#22c55e',
         warn: '#f59e0b',
         danger: '#ef4444',
+        /** Background for white text (SAFE STOP solid step), 5.7:1. */
+        dangerSolid: '#c81e1e',
         info: '#60a5fa',
         naive: '#f472b6',
       },

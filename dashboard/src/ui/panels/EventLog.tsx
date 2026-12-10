@@ -29,14 +29,14 @@ export const EventLog = memo(function EventLog({ events, capacity }: EventLogPro
       icon={<ListOrdered size={14} />}
       testId="event-log"
       actions={
-        <div className="flex gap-1" role="group" aria-label="Filter by severity">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="Filter by severity">
           {filters.map((f) => (
             <button
               key={f}
               type="button"
               aria-pressed={filter === f}
               onClick={() => setFilter(f)}
-              className={`min-h-8 rounded-sm border px-2 text-[11px] font-medium capitalize ${
+              className={`min-h-11 min-w-11 rounded-sm border px-2.5 text-[11px] font-medium capitalize ${
                 filter === f ? 'border-brand/60 bg-brand/10 text-brand' : 'border-line text-ink-muted hover:text-ink'
               }`}
             >

@@ -1,12 +1,15 @@
 import { memo, useState } from 'react';
 import { Eraser, LifeBuoy, RotateCcw, Wrench } from 'lucide-react';
-import type { SupervisorState } from '@/domain/telemetry';
+import { FAULT_LABEL } from '@/domain/constants';
+import type { FaultKind, SupervisorState } from '@/domain/telemetry';
 import { Button } from '../primitives/Button';
 import { Card } from '../primitives/Card';
 
 export interface RecoveryControlsProps {
   state: SupervisorState | null;
   faultsActive: boolean;
+  /** Reported active faults, used to explain what Recover will and will not clear. */
+  activeFaults?: readonly FaultKind[];
   connected: boolean;
   pending: readonly string[];
   onRecover(): void;
@@ -17,6 +20,7 @@ export interface RecoveryControlsProps {
 export const RecoveryControls = memo(function RecoveryControls({
   state,
   faultsActive,
+  activeFaults = [],
   connected,
   pending,
   onRecover,
@@ -28,13 +32,7 @@ export const RecoveryControls = memo(function RecoveryControls({
   const canClear = connected && faultsActive && !pending.includes('CLEAR_FAULTS');
   const canReset = connected && !pending.includes('RESET_SCENARIO');
 
-  const hint =
-    state === 'SAFE_STOP'
-      ? faultsActive
-        ? 'Clear faults first, then recover. Recovery restarts the AI and re-validates.'
-        : 'Recover restarts the AI and re-validates.'
-      : 'Recover is available in SAFE STOP.';
-
+  const hint = state === 'SAFE_STOP' ? recoveryHint(activeFaults) : 'Recover is available in SAFE STOP.';
   const handleReset = () => {
     if (faultsActive && !confirming) {
       setConfirming(true);
@@ -68,9 +66,26 @@ export const RecoveryControls = memo(function RecoveryControls({
           </Button>
         )}
       </div>
-      <p className="mt-2 text-[11px] text-ink-faint">
+      <p className="mt-2 text-[11px] text-ink-faint" data-testid="recovery-hint">
         {confirming ? 'A fault is active. Reset clears all faults, history and the event log.' : hint}
       </p>
     </Card>
   );
 });
+
+/**
+ * Explains the provisional mock recovery: Recover restarts SafeBeat's AI
+ * process, which ends an AI termination fault. Other injected faults stay
+ * active. CPU overload alone re-validates to DEGRADED; an active AI delay
+ * fails re-validation and returns to SAFE STOP.
+ */
+function recoveryHint(active: readonly FaultKind[]): string {
+  const others = active.filter((f) => f !== 'AI_TERMINATION');
+  const restart = active.includes('AI_TERMINATION') ? 'Recover restarts the AI (ends the AI process termination) and re-validates.' : 'Recover restarts the AI and re-validates.';
+  if (others.length === 0) return restart;
+  const names = others.map((f) => FAULT_LABEL[f]).join(' and ');
+  const outcome = others.includes('AI_DELAY')
+    ? 're-validation fails and returns to SAFE STOP. Use Clear faults to remove it before recovering.'
+    : 're-validation returns to DEGRADED until it is cleared.';
+  return `${restart} ${names} stays active, so ${outcome}`;
+}

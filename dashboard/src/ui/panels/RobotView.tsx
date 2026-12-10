@@ -36,9 +36,10 @@ function Arm({ tip, color, dashed, label }: { tip: Vec2; color: string; dashed?:
 export interface RobotViewProps {
   frame: TelemetryFrame | null;
   mock: boolean;
+  historical?: boolean;
 }
 
-export const RobotView = memo(function RobotView({ frame, mock }: RobotViewProps) {
+export const RobotView = memo(function RobotView({ frame, mock, historical = false }: RobotViewProps) {
   const violated = frame?.naive.insideKeepOut ?? false;
   const safebeatInside = frame?.safebeat.insideKeepOut ?? false;
   const anyInside = violated || safebeatInside;
@@ -47,6 +48,7 @@ export const RobotView = memo(function RobotView({ frame, mock }: RobotViewProps
     : [violated && 'Naive arm is inside the patient keep-out zone.', safebeatInside && 'SafeBeat arm is inside the patient keep-out zone.']
         .filter(Boolean)
         .join(' ') || 'Both arms reported clear of the patient keep-out zone.';
+  const keepOutLine = historical && frame ? `Last reported (not current): ${keepOutText}` : keepOutText;
   const status = !frame
     ? 'Waiting for telemetry.'
     : `SafeBeat arm at (${frame.safebeat.arm.x.toFixed(2)}, ${frame.safebeat.arm.y.toFixed(2)}) m${frame.safebeat.insideKeepOut ? ', inside keep-out zone' : ', clear of keep-out zone'}. ` +
@@ -56,7 +58,7 @@ export const RobotView = memo(function RobotView({ frame, mock }: RobotViewProps
   for (let v = 0; v <= 0.6 + 1e-9; v += 0.1) grid.push(Math.round(v * 10) / 10);
 
   return (
-    <Card title="Robot workspace" subtitle="Top view · metres (assumed) · elbow drawn for illustration" icon={<Bot size={14} />} mock={mock} testId="robot-view">
+    <Card title="Robot workspace" subtitle="Top view · metres (assumed) · elbow drawn for illustration" icon={<Bot size={14} />} mock={mock} stale={historical} testId="robot-view">
       <svg viewBox={`0 0 ${W} ${H}`} className="mx-auto block h-auto max-h-[380px] w-full" role="img" aria-labelledby="robot-title robot-desc">
         <title id="robot-title">Robot arm workspace</title>
         <desc id="robot-desc">{status}</desc>
@@ -82,11 +84,12 @@ export const RobotView = memo(function RobotView({ frame, mock }: RobotViewProps
                 strokeWidth={violated ? 3 : 1.5}
                 strokeDasharray={violated ? undefined : '6 5'}
               />
-              <text x={sx(frame.keepOut.center.x)} y={sy(frame.keepOut.center.y) + 4} textAnchor="middle" fontSize={11} fontWeight={600} fill="#fca5a5" letterSpacing={1}>
+              {/* Labels sit below the zone so an arm marker inside the zone never covers them. */}
+              <text x={sx(frame.keepOut.center.x)} y={sy(frame.keepOut.center.y) + frame.keepOut.radiusM * SCALE + 15} textAnchor="middle" fontSize={11} fontWeight={600} fill="#fca5a5" letterSpacing={1}>
                 PATIENT KEEP-OUT
               </text>
               {violated && (
-                <text x={sx(frame.keepOut.center.x)} y={sy(frame.keepOut.center.y) + frame.keepOut.radiusM * SCALE + 16} textAnchor="middle" fontSize={12} fontWeight={700} fill="#ef4444">
+                <text x={sx(frame.keepOut.center.x)} y={sy(frame.keepOut.center.y) + frame.keepOut.radiusM * SCALE + 31} textAnchor="middle" fontSize={12} fontWeight={700} fill="#ef4444">
                   NAIVE VIOLATION
                 </text>
               )}
@@ -111,7 +114,7 @@ export const RobotView = memo(function RobotView({ frame, mock }: RobotViewProps
         <span className="flex items-center gap-1.5"><span className="font-mono text-ink">⊕</span>Target</span>
       </div>
       <p className={`mt-1 text-xs font-semibold ${anyInside ? 'text-danger' : 'text-ink-faint'}`} data-testid="robot-keepout-text">
-        {keepOutText}
+        {keepOutLine}
       </p>
     </Card>
   );

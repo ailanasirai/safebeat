@@ -20,34 +20,58 @@ export function summarizeSeries(values: readonly (number | null)[], threshold: n
   return { current: last ?? null, peak, overCount, sampleCount };
 }
 
+export interface SeriesPoint {
+  t: number;
+  /** null means no data (gap). A line is never drawn across a null. */
+  v: number | null;
+}
+
+/** Points emitted per bucket at most: lead max, gap, rest max, trailing gap. */
+export const MAX_POINTS_PER_BUCKET = 4;
+
 /**
- * Reduce rows to at most `maxPoints` for drawing. Each bucket keeps the time
- * of its last row and the max of each key (so peaks survive). A key is null
- * only when every row in the bucket is null (gaps survive).
+ * Gap-preserving downsampling for drawing one series.
+ *
+ * Input is split into `buckets` equal chronological buckets. Each bucket emits:
+ * - no nulls: its maximum sample, at that sample's time (peaks and
+ *   over-target samples survive);
+ * - with nulls: the max of the valid samples before the first null, a null
+ *   at the first null's time, the max of the valid samples after it, and a
+ *   trailing null when the bucket ends in a gap.
+ *
+ * Guarantees: output is strictly chronological. Every bucket that contains
+ * missing data emits a null, so a line never connects two valid points with
+ * missing data between them, and nothing is interpolated. The bucket maximum
+ * is always kept. Output size is at most buckets * MAX_POINTS_PER_BUCKET.
+ * Input at or below `buckets` points is returned unchanged.
  */
-export function decimateMax<K extends string, R extends { t: number } & Record<K, number | null>>(
-  rows: readonly R[],
-  maxPoints: number,
-  keys: readonly K[],
-): R[] {
-  if (maxPoints <= 0) return [];
-  if (rows.length <= maxPoints) return rows.slice();
-  const size = Math.ceil(rows.length / maxPoints);
-  const out: R[] = [];
-  for (let start = 0; start < rows.length; start += size) {
-    const bucket = rows.slice(start, start + size);
-    const lastRow = bucket[bucket.length - 1];
-    if (!lastRow) continue;
-    const merged = { ...lastRow };
-    for (const k of keys) {
-      let best: number | null = null;
-      for (const r of bucket) {
-        const v = r[k];
-        if (v !== null && (best === null || v > best)) best = v;
+export function decimateSeries(points: readonly SeriesPoint[], buckets: number): SeriesPoint[] {
+  if (buckets <= 0) return [];
+  if (points.length <= buckets) return points.slice();
+  const size = Math.ceil(points.length / buckets);
+  const out: SeriesPoint[] = [];
+  for (let start = 0; start < points.length; start += size) {
+    const end = Math.min(points.length, start + size);
+    let lead: SeriesPoint | null = null;
+    let rest: SeriesPoint | null = null;
+    let firstNull: SeriesPoint | null = null;
+    let lastNull: SeriesPoint | null = null;
+    for (let i = start; i < end; i++) {
+      const p = points[i];
+      if (!p) continue;
+      if (p.v === null) {
+        if (!firstNull) firstNull = p;
+        lastNull = p;
+      } else if (!firstNull) {
+        if (!lead || (lead.v !== null && p.v > lead.v)) lead = p;
+      } else if (!rest || (rest.v !== null && p.v > rest.v)) {
+        rest = p;
       }
-      (merged as Record<K, number | null>)[k] = best;
     }
-    out.push(merged);
+    if (lead) out.push({ t: lead.t, v: lead.v });
+    if (firstNull) out.push({ t: firstNull.t, v: null });
+    if (rest) out.push({ t: rest.t, v: rest.v });
+    if (lastNull && lastNull !== firstNull && (!rest || lastNull.t > rest.t)) out.push({ t: lastNull.t, v: null });
   }
   return out;
 }

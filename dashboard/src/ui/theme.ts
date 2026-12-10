@@ -5,7 +5,7 @@ import type { VitalStatus } from '@/domain/vitals';
 export const STATE_CLASSES: Record<SupervisorState, { text: string; border: string; bg: string; solid: string }> = {
   NORMAL: { text: 'text-ok', border: 'border-ok/50', bg: 'bg-ok/10', solid: 'bg-ok text-surface' },
   DEGRADED: { text: 'text-warn', border: 'border-warn/60', bg: 'bg-warn/10', solid: 'bg-warn text-surface' },
-  SAFE_STOP: { text: 'text-danger', border: 'border-danger/70', bg: 'bg-danger/10', solid: 'bg-danger text-white' },
+  SAFE_STOP: { text: 'text-danger', border: 'border-danger/70', bg: 'bg-danger/10', solid: 'bg-dangerSolid text-white' },
   RECOVER: { text: 'text-info', border: 'border-info/60', bg: 'bg-info/10', solid: 'bg-info text-surface' },
 };
 
@@ -22,5 +22,5 @@ export const SERIES = {
   ai: '#a78bfa',
   reference: '#9aa7b4',
   grid: '#243140',
-  axis: '#6b7886',
+  axis: '#8794a2',
 } as const;

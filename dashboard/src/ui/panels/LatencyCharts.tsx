@@ -1,19 +1,19 @@
-import { memo, useDeferredValue, useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import { Activity } from 'lucide-react';
 import { CartesianGrid, Line, LineChart, ReferenceLine, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { OVER_TARGET_TOLERANCE_MS } from '@/domain/constants';
+import { MARKER_TOLERANCE_MS } from '@/domain/constants';
 import { formatMs } from '@/domain/format';
-import { decimateMax, niceAxisMax, summarizeSeries, type SeriesSummary } from '@/domain/metrics';
+import { decimateSeries, niceAxisMax, summarizeSeries, type SeriesPoint, type SeriesSummary } from '@/domain/metrics';
 import type { TimingTargets } from '@/domain/telemetry';
 import type { HistorySample } from '@/state/dashboardReducer';
 import { Card } from '../primitives/Card';
 import { SERIES } from '../theme';
 
-/** Upper bound on points drawn per series. Peaks are kept by bucketing with max. */
-const MAX_DRAWN_POINTS = 300;
+/** Buckets per series for drawing. Gap-preserving; at most 4 points per bucket. */
+const DRAW_BUCKETS = 300;
 
-type SeriesKey = 'safebeat' | 'naive' | 'ai';
-type ChartRow = { t: number } & Record<SeriesKey, number | null>;
+type SeriesKey = 'safebeatPeriodMs' | 'naivePeriodMs' | 'aiLatencyMs';
+
 interface SeriesSpec {
   key: SeriesKey;
   name: string;
@@ -28,10 +28,7 @@ interface DotProps {
   index?: number;
 }
 
-/**
- * Line dot renderer that draws a diamond only for samples over the threshold,
- * so the cue does not rely on colour. Other samples render nothing.
- */
+/** Line dot renderer that draws a diamond only for samples above `threshold`. */
 function overDiamond(threshold: number, color: string) {
   function OverDiamond({ cx, cy, value, index }: DotProps) {
     if (typeof cx !== 'number' || typeof cy !== 'number' || !Number.isFinite(cx) || !Number.isFinite(cy)) return null;
@@ -75,22 +72,22 @@ function axisTicks(max: number): number[] {
 const axisProps = { stroke: SERIES.axis, tick: { fill: SERIES.axis, fontSize: 10 }, tickLine: false } as const;
 
 interface TimingChartProps {
-  rows: ChartRow[];
+  data: SeriesPoint[][];
   series: SeriesSpec[];
   reference: number;
   referenceLabel: string;
-  overThreshold: number;
+  markerThreshold: number;
   yMax: number;
   noValueText: string;
 }
 
-const TimingChart = memo(function TimingChart({ rows, series, reference, referenceLabel, overThreshold, yMax, noValueText }: TimingChartProps) {
-  const dots = useMemo(() => series.map((s) => overDiamond(overThreshold, s.color)), [series, overThreshold]);
+const TimingChart = memo(function TimingChart({ data, series, reference, referenceLabel, markerThreshold, yMax, noValueText }: TimingChartProps) {
+  const dots = useMemo(() => series.map((s) => overDiamond(markerThreshold, s.color)), [series, markerThreshold]);
   return (
     <ResponsiveContainer width="100%" height="100%">
-      <LineChart data={rows} margin={{ top: 8, right: 12, bottom: 0, left: -8 }}>
+      <LineChart margin={{ top: 8, right: 12, bottom: 0, left: -8 }}>
         <CartesianGrid stroke={SERIES.grid} strokeDasharray="2 4" vertical={false} />
-        <XAxis dataKey="t" type="number" allowDecimals={false} domain={['dataMin', 'dataMax']} tickFormatter={(v: number) => `${v.toFixed(0)}s`} {...axisProps} />
+        <XAxis dataKey="t" type="number" allowDecimals={false} domain={['dataMin', 'dataMax']} tickFormatter={(v: number) => `${v.toFixed(0)}s`} allowDuplicatedCategory={false} {...axisProps} />
         <YAxis domain={[0, yMax]} ticks={axisTicks(yMax)} width={36} {...axisProps} />
         <Tooltip
           isAnimationActive={false}
@@ -105,7 +102,19 @@ const TimingChart = memo(function TimingChart({ rows, series, reference, referen
           label={{ value: referenceLabel, position: 'insideTopRight', fill: SERIES.reference, fontSize: 10 }}
         />
         {series.map((s, i) => (
-          <Line key={s.key} name={s.name} type="linear" dataKey={s.key} stroke={s.color} strokeWidth={s.width} isAnimationActive={false} connectNulls={false} dot={dots[i]} activeDot={false} />
+          <Line
+            key={s.key}
+            name={s.name}
+            data={data[i]}
+            type="linear"
+            dataKey="v"
+            stroke={s.color}
+            strokeWidth={s.width}
+            isAnimationActive={false}
+            connectNulls={false}
+            dot={dots[i]}
+            activeDot={false}
+          />
         ))}
       </LineChart>
     </ResponsiveContainer>
@@ -113,36 +122,48 @@ const TimingChart = memo(function TimingChart({ rows, series, reference, referen
 });
 
 const LOOP_SERIES: SeriesSpec[] = [
-  { key: 'naive', name: 'Naive', color: SERIES.naive, width: 1.5 },
-  { key: 'safebeat', name: 'SafeBeat', color: SERIES.safebeat, width: 2 },
+  { key: 'naivePeriodMs', name: 'Naive', color: SERIES.naive, width: 1.5 },
+  { key: 'safebeatPeriodMs', name: 'SafeBeat', color: SERIES.safebeat, width: 2 },
 ];
-const AI_SERIES: SeriesSpec[] = [{ key: 'ai', name: 'AI latency', color: SERIES.ai, width: 1.5 }];
+const AI_SERIES: SeriesSpec[] = [{ key: 'aiLatencyMs', name: 'AI latency', color: SERIES.ai, width: 1.5 }];
+
+function seriesOf(history: readonly HistorySample[], key: SeriesKey): SeriesPoint[] {
+  return history.map((h) => ({ t: h.tMs / 1000, v: h[key] }));
+}
 
 export interface LatencyChartsProps {
+  /** Throttled chart history (DashboardState.chartHistory). */
   history: readonly HistorySample[];
   timing: TimingTargets | null;
   mock: boolean;
+  historical?: boolean;
 }
 
-export const LatencyCharts = memo(function LatencyCharts({ history: liveHistory, timing, mock }: LatencyChartsProps) {
-  // Charts render at low priority so they never delay telemetry handling.
-  const history = useDeferredValue(liveHistory);
+/**
+ * Timing graphs. Threshold rules (see MARKER_TOLERANCE_MS in domain/constants):
+ * "Over N ms" counts samples strictly above the target that telemetry reports.
+ * Diamonds mark loop-period samples more than MARKER_TOLERANCE_MS over target,
+ * as the caption states. AI-latency diamonds use the validity window with no
+ * tolerance. Neither count is a deadline miss.
+ */
+export const LatencyCharts = memo(function LatencyCharts({ history, timing, mock, historical = false }: LatencyChartsProps) {
   const periodTarget = timing?.controlLoopPeriodMs ?? 10;
   const validity = timing?.aiCommandValidityMs ?? 50;
-  const overLoop = periodTarget + OVER_TARGET_TOLERANCE_MS;
 
-  const rows = useMemo<ChartRow[]>(
-    () =>
-      decimateMax(
-        history.map((h) => ({ t: h.tMs / 1000, safebeat: h.safebeatPeriodMs, naive: h.naivePeriodMs, ai: h.aiLatencyMs })),
-        MAX_DRAWN_POINTS,
-        ['safebeat', 'naive', 'ai'],
-      ),
+  const raw = useMemo(
+    () => ({
+      safebeat: history.map((h) => h.safebeatPeriodMs),
+      naive: history.map((h) => h.naivePeriodMs),
+      ai: history.map((h) => h.aiLatencyMs),
+    }),
     [history],
   );
-  const sb = useMemo(() => summarizeSeries(history.map((h) => h.safebeatPeriodMs), overLoop), [history, overLoop]);
-  const nv = useMemo(() => summarizeSeries(history.map((h) => h.naivePeriodMs), overLoop), [history, overLoop]);
-  const ai = useMemo(() => summarizeSeries(history.map((h) => h.aiLatencyMs), validity), [history, validity]);
+  const sb = useMemo(() => summarizeSeries(raw.safebeat, periodTarget), [raw, periodTarget]);
+  const nv = useMemo(() => summarizeSeries(raw.naive, periodTarget), [raw, periodTarget]);
+  const ai = useMemo(() => summarizeSeries(raw.ai, validity), [raw, validity]);
+
+  const loopData = useMemo(() => LOOP_SERIES.map((s) => decimateSeries(seriesOf(history, s.key), DRAW_BUCKETS)), [history]);
+  const aiData = useMemo(() => AI_SERIES.map((s) => decimateSeries(seriesOf(history, s.key), DRAW_BUCKETS)), [history]);
 
   const loopMax = niceAxisMax(Math.max(sb.peak ?? 0, nv.peak ?? 0), periodTarget * 2);
   const aiMax = niceAxisMax(ai.peak, validity * 2);
@@ -156,21 +177,35 @@ export const LatencyCharts = memo(function LatencyCharts({ history: liveHistory,
       subtitle={`Rolling window · ${history.length} samples · ${windowS} s`}
       icon={<Activity size={14} />}
       mock={mock}
+      stale={historical}
       testId="latency-charts"
     >
       <div className="grid gap-6 lg:grid-cols-2">
         <figure className="min-w-0" aria-labelledby="loop-chart-title">
           <figcaption id="loop-chart-title" className="mb-1 flex flex-wrap items-baseline gap-x-2">
             <span className="text-sm font-semibold text-ink">Control-loop period</span>
-            <span className="text-[11px] text-ink-faint">ms · Naive vs SafeBeat · reference {periodTarget} ms target · ◆ over target</span>
+            <span className="text-[11px] text-ink-faint">
+              ms · Naive vs SafeBeat · reference {periodTarget} ms target · ◆ more than {MARKER_TOLERANCE_MS} ms over target
+            </span>
           </figcaption>
           <div className="h-56 w-full" aria-hidden="true">
-            <TimingChart rows={rows} series={LOOP_SERIES} reference={periodTarget} referenceLabel={`${periodTarget} ms target`} overThreshold={overLoop} yMax={loopMax} noValueText="no cycle" />
+            <TimingChart
+              data={loopData}
+              series={LOOP_SERIES}
+              reference={periodTarget}
+              referenceLabel={`${periodTarget} ms target`}
+              markerThreshold={periodTarget + MARKER_TOLERANCE_MS}
+              yMax={loopMax}
+              noValueText="no cycle"
+            />
           </div>
           <div className="mt-2 space-y-1.5">
             <StatRow name="SafeBeat" color={SERIES.safebeat} summary={sb} refLabel={`${periodTarget} ms`} testId="stats-safebeat" />
             <StatRow name="Naive" color={SERIES.naive} summary={nv} refLabel={`${periodTarget} ms`} testId="stats-naive" />
           </div>
+          <p className="mt-1 text-[10px] text-ink-faint">
+            “Over {periodTarget} ms” counts window samples with a period strictly above the target. These are observed periods, not deadline misses (see the comparison panel).
+          </p>
         </figure>
 
         <figure className="min-w-0" aria-labelledby="ai-chart-title">
@@ -179,7 +214,15 @@ export const LatencyCharts = memo(function LatencyCharts({ history: liveHistory,
             <span className="text-[11px] text-ink-faint">ms · Shared AI planner · reference {validity} ms validity window · ◆ over window · gaps = no response</span>
           </figcaption>
           <div className="h-56 w-full" aria-hidden="true">
-            <TimingChart rows={rows} series={AI_SERIES} reference={validity} referenceLabel={`${validity} ms validity`} overThreshold={validity} yMax={aiMax} noValueText="no response" />
+            <TimingChart
+              data={aiData}
+              series={AI_SERIES}
+              reference={validity}
+              referenceLabel={`${validity} ms validity`}
+              markerThreshold={validity}
+              yMax={aiMax}
+              noValueText="no response"
+            />
           </div>
           <div className="mt-2 space-y-1.5">
             <StatRow name="AI planner" color={SERIES.ai} summary={ai} refLabel={`${validity} ms`} testId="stats-ai" />

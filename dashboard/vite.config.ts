@@ -18,6 +18,8 @@ export default defineConfig({
     include: ['tests/**/*.test.{ts,tsx}'],
     // Scenario tests simulate up to 10 s of telemetry through the full React tree.
     testTimeout: 30_000,
+    // Fake the monotonic clock too: the mock adapter schedules ticks from performance.now().
+    fakeTimers: { toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'setImmediate', 'clearImmediate', 'Date', 'performance'] },
     coverage: {
       provider: 'v8',
       include: ['src/domain/**', 'src/simulation/**', 'src/transport/**', 'src/state/**'],

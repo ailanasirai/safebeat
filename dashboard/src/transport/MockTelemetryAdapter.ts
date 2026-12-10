@@ -5,7 +5,10 @@ import { AdapterBase } from './AdapterBase';
 export interface MockAdapterOptions {
   seed: number;
   tickMs: number;
-  /** Clock in ms. Defaults to Date.now (controlled by fake timers in tests). */
+  /**
+   * Monotonic clock in ms. Defaults to performance.now, which is not affected
+   * by wall-clock changes. Tests fake it through Vitest fake timers.
+   */
   now?: () => number;
 }
 
@@ -16,10 +19,18 @@ export const MAX_CATCH_UP_STEPS = 10;
  * Drives the deterministic scenario player on a single interval timer.
  * Output is passed through the same validation as real input.
  *
- * If the browser delays the timer (busy main thread, background tab), the
- * adapter runs the missed steps on the next callback (at most
- * MAX_CATCH_UP_STEPS) so scenario time follows wall-clock time. The frame
- * sequence is the same either way; only the delivery batching changes.
+ * Timing rules:
+ * - The player steps only when a tick is due by the monotonic clock, so an
+ *   early timer never runs ahead.
+ * - After a short delay (busy main thread), the missed ticks are replayed on
+ *   the next callback, at most MAX_CATCH_UP_STEPS (10 ticks, 0.5 s at 20 Hz).
+ *   Scenario time then follows elapsed time again.
+ * - After a longer stall (hidden tab, suspended machine), only
+ *   MAX_CATCH_UP_STEPS are replayed and the rest of the backlog is dropped.
+ *   Scenario time then stays behind elapsed time by the dropped amount. A
+ *   warning event reports this discontinuity.
+ * The frame sequence is identical in every case; only delivery batching and
+ * the scenario-time offset change.
  */
 export class MockTelemetryAdapter extends AdapterBase {
   readonly source = 'mock' as const;
@@ -29,11 +40,12 @@ export class MockTelemetryAdapter extends AdapterBase {
   private timer: ReturnType<typeof setInterval> | null = null;
   private startedAt = 0;
   private stepsDone = 0;
+  private stallEvents = 0;
 
   constructor(opts: MockAdapterOptions) {
     super();
     this.tickMs = opts.tickMs;
-    this.now = opts.now ?? (() => Date.now());
+    this.now = opts.now ?? (() => performance.now());
     this.player = new ScenarioPlayer({ seed: opts.seed, tickMs: opts.tickMs });
   }
 
@@ -68,16 +80,25 @@ export class MockTelemetryAdapter extends AdapterBase {
   private onTimer(): void {
     const due = Math.floor((this.now() - this.startedAt) / this.tickMs) - this.stepsDone;
     if (due < 0) {
-      // Wall clock moved backwards: resynchronise instead of pausing.
+      // Clock moved backwards (only possible with an injected non-monotonic clock): resynchronise.
       this.stepsDone += due;
       return;
     }
-    // Step only when a tick is due, so an early timer never runs ahead of the clock.
-    const steps = Math.min(MAX_CATCH_UP_STEPS, Math.max(0, due));
+    const steps = Math.min(MAX_CATCH_UP_STEPS, due);
     for (let i = 0; i < steps; i++) this.tick();
     this.stepsDone += steps;
-    // After a long stall, drop the backlog instead of fast-forwarding forever.
-    if (due > MAX_CATCH_UP_STEPS) this.stepsDone += due - steps;
+    if (due > MAX_CATCH_UP_STEPS) {
+      const droppedMs = (due - steps) * this.tickMs;
+      this.stepsDone += due - steps;
+      this.stallEvents += 1;
+      this.ingestEvent({
+        id: `mock-stall-${this.stallEvents}`,
+        tMs: this.player.timeMs,
+        severity: 'warning',
+        source: 'adapter',
+        message: `Mock timer stalled for ${((due * this.tickMs) / 1000).toFixed(1)} s; ${(droppedMs / 1000).toFixed(1)} s of scenario time skipped (scenario time is now behind elapsed time)`,
+      });
+    }
   }
 
   sendCommand(cmd: DashboardCommand): Promise<CommandResult> {

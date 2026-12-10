@@ -41,15 +41,16 @@ export interface VitalsPanelProps {
   vitals: Vitals | null;
   history: readonly HistorySample[];
   mock: boolean;
+  historical?: boolean;
 }
 
-export const VitalsPanel = memo(function VitalsPanel({ vitals, history, mock }: VitalsPanelProps) {
+export const VitalsPanel = memo(function VitalsPanel({ vitals, history, mock, historical = false }: VitalsPanelProps) {
   const recent = useMemo(() => history.slice(-TREND_SAMPLES), [history]);
   const hrTrend = useMemo(() => recent.map((h) => h.heartRateBpm), [recent]);
   const spTrend = useMemo(() => recent.map((h) => h.spo2Pct), [recent]);
 
   return (
-    <Card title="Patient vitals" subtitle="SIMULATED · illustrative thresholds, not clinical" icon={<HeartPulse size={14} />} mock={mock} testId="vitals-panel">
+    <Card title="Patient vitals" subtitle="SIMULATED · illustrative thresholds, not clinical" icon={<HeartPulse size={14} />} mock={mock} stale={historical} testId="vitals-panel">
       {!vitals ? (
         <p className="text-sm text-ink-muted">Waiting for telemetry…</p>
       ) : (

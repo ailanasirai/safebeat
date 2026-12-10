@@ -107,8 +107,15 @@ export interface Vitals {
 export interface TelemetryFrame {
   schemaVersion: typeof SCHEMA_VERSION;
   source: TelemetrySource;
+  /**
+   * Identifies one telemetry session (one run of the producer). `seq` and
+   * `tMs` are ordered within a session only. A producer restart or an
+   * intentional reset must start a new session id. See domain/ordering.ts.
+   */
+  sessionId: string;
+  /** Strictly increasing within a session. */
   seq: number;
-  /** Monotonic ms since scenario start. */
+  /** Monotonic ms since session start (non-decreasing within a session). */
   tMs: number;
   timing: TimingTargets;
   supervisor: SupervisorSnapshot;

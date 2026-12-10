@@ -241,7 +241,11 @@ describe('commands', () => {
     run(p, 2000);
     const out = p.apply({ type: 'RESET_SCENARIO' });
     expect(out.events[0]?.message).toBe('Scenario reset');
-    expect(run(p, 1000).frames).toEqual(fresh);
+    const after = run(p, 1000).frames;
+    // Same deterministic content; a reset deliberately starts a new telemetry session (SB-001).
+    const strip = (fs: TelemetryFrame[]) => fs.map((f) => ({ ...f, sessionId: '' }));
+    expect(strip(after)).toEqual(strip(fresh));
+    expect(after[0]?.sessionId).not.toBe(fresh[0]?.sessionId);
   });
 
   it('transition events carry state, rule and severity', () => {

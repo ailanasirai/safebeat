@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { assertNever } from '@/domain/assertNever';
 import { formatClock, formatDuration, formatMs } from '@/domain/format';
 import { clamp, distance, isInsideCircle, lerp, moveToward, twoLinkElbow } from '@/domain/geometry';
-import { decimateMax, niceAxisMax, summarizeSeries } from '@/domain/metrics';
+import { decimateSeries, niceAxisMax, summarizeSeries } from '@/domain/metrics';
 import { classifyHeartRate, classifySpo2 } from '@/domain/vitals';
 
 describe('geometry', () => {
@@ -41,16 +41,19 @@ describe('metrics', () => {
     expect(summarizeSeries([5, null], 10).current).toBeNull();
     expect(summarizeSeries([], 10)).toEqual({ current: null, peak: null, overCount: 0, sampleCount: 0 });
   });
-  it('decimateMax keeps peaks and gaps and bounds the length', () => {
-    const rows = Array.from({ length: 600 }, (_, i) => ({ t: i, a: i === 301 ? 200 : 10, b: i >= 400 ? null : 5 }));
-    const out = decimateMax(rows, 300, ['a', 'b'] as const);
-    expect(out).toHaveLength(300);
-    expect(Math.max(...out.map((r) => r.a ?? 0))).toBe(200);
-    expect(out[out.length - 1]?.b).toBeNull();
-    expect(out[0]?.b).toBe(5);
-    expect(out[out.length - 1]?.t).toBe(599);
-    expect(decimateMax(rows.slice(0, 5), 300, ['a'] as const)).toHaveLength(5);
-    expect(decimateMax(rows, 0, ['a'] as const)).toEqual([]);
+  // Ported from the former decimateMax test (same assertions, per series; SB-003).
+  it('decimateSeries keeps peaks and gaps and bounds the length', () => {
+    const a = Array.from({ length: 600 }, (_, i) => ({ t: i, v: i === 301 ? 200 : 10 }));
+    const b = Array.from({ length: 600 }, (_, i) => ({ t: i, v: i >= 400 ? null : 5 }));
+    const outA = decimateSeries(a, 300);
+    const outB = decimateSeries(b, 300);
+    expect(outA).toHaveLength(300);
+    expect(Math.max(...outA.map((r) => r.v ?? 0))).toBe(200);
+    expect(outB[outB.length - 1]?.v).toBeNull();
+    expect(outB[0]?.v).toBe(5);
+    expect(outB[outB.length - 1]?.t).toBe(599);
+    expect(decimateSeries(a.slice(0, 5), 300)).toHaveLength(5);
+    expect(decimateSeries(a, 0)).toEqual([]);
   });
 
   it('axis max keeps a 200 ms spike visible', () => {

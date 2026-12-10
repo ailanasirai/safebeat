@@ -139,9 +139,12 @@ export function parseFrame(raw: unknown): ParseResult<TelemetryFrame> {
     if (o.schemaVersion !== SCHEMA_VERSION) throw new GuardError(`frame.schemaVersion: expected ${SCHEMA_VERSION}`);
     const seq = num(o.seq, 'frame.seq', 0);
     if (!Number.isInteger(seq)) throw new GuardError('frame.seq: expected integer');
+    const sessionId = str(o.sessionId, 'frame.sessionId');
+    if (sessionId.length === 0 || sessionId.length > 64) throw new GuardError('frame.sessionId: expected 1 to 64 characters');
     const value: TelemetryFrame = {
       schemaVersion: SCHEMA_VERSION,
       source: oneOf(o.source, ['mock', 'qnx'] as const, 'frame.source'),
+      sessionId,
       seq,
       tMs: num(o.tMs, 'frame.tMs', 0),
       timing: timing(o.timing, 'frame.timing'),
