@@ -36,8 +36,9 @@ DR1.3 A footer shall state: simulation only, not a medical device, no clinical o
 DR2.1 A control-loop period graph shall plot the naive controller and SafeBeat on one chart over a rolling window of at most 600 samples.
 DR2.2 That graph shall draw a reference line at 10 ms labelled "10 ms target".
 DR2.3 An AI response latency graph shall plot AI response latency, with a reference line at the 50 ms validity window labelled "50 ms validity". Missing samples (AI lost) shall appear as gaps.
-DR2.4 Samples more than 1 ms over the 10 ms target on the loop graph shall carry a marker whose shape differs from normal points, so the distinction does not depend on colour.
-DR2.5 Each graph shall show current value, window peak and the count of samples over its reference. Execution duration, jitter and deadline misses shall be shown as separate labelled values in the comparison panel, not on these graphs.
+DR2.4 Samples more than 1 ms (MARKER_TOLERANCE_MS) over the target on the loop graph shall carry a marker whose shape differs from normal points, so the distinction does not depend on colour. The caption shall state the tolerance. AI-latency markers use the validity window with no tolerance.
+DR2.5 Each graph shall show current value, window peak and the count of samples over its reference. "Over N ms" counts samples strictly greater than the reported target, with no tolerance (10.1 counts for a 10 ms target; 10.0 does not). The panel shall state that these are observed periods, not deadline misses (D01 SB-004). Execution duration, jitter and deadline misses shall be shown as separate labelled values in the comparison panel, not on these graphs.
+DR2.8 Downsampling for drawing shall preserve every missing-data run as a break in the line, never interpolate across missing data, keep bucket peaks and over-target samples, keep chronological order, and stay bounded (at most 4 points per bucket) (D01 SB-003).
 DR2.6 Y axes shall rescale so a 200 ms sample is visible. Chart animation shall be disabled.
 DR2.7 Target values shall come from the frame's `timing` field, not hard-coded in the chart.
 
@@ -46,7 +47,8 @@ DR3.1 The dashboard shall display exactly one of NORMAL, DEGRADED, SAFE STOP, RE
 DR3.2 Each state shall have a distinct colour, icon and text label. All four states shall be visible as a strip with the current one marked.
 DR3.3 The dashboard shall not compute, infer or override the state, nor decide whether the robot is safe.
 DR3.4 The panel shall show time in the current state, the reported reason, the reported active safety rule (R1 to R5) when provided, and active faults.
-DR3.5 Entering SAFE STOP shall be announced through an assertive live region. Other changes use a polite region.
+DR3.5 Entering SAFE STOP shall be announced through an assertive live region while telemetry is live. Other changes, including loss of telemetry, use a polite region.
+DR3.6 A frame shall never replace a newer accepted frame. Frames are ordered per telemetry session: within a session, seq must strictly increase and tMs must not decrease. Duplicate, out-of-order, time-regressing and retired-session frames are rejected, counted separately from malformed frames, and logged once per reason per session. A new session id starts a new ordering window; an explicit reset retires the current session (D01 SB-001, policy in `src/domain/ordering.ts`).
 
 ## DR4 Naive versus SafeBeat comparison (mandatory)
 DR4.1 The dashboard shall show Design A (naive controller) and Design B (SafeBeat) side by side, stacked on narrow screens.
@@ -60,7 +62,8 @@ DR4.6 In mock mode the panel shall carry a MOCK tag.
 DR5.1 The dashboard shall provide three buttons: "CPU overload", "AI delay 200 ms", "AI process termination".
 DR5.2 Activation shall send a typed `INJECT_FAULT` command through the adapter.
 DR5.3 Each button shall expose its active state with `aria-pressed` and be disabled while its command is pending or while not connected, with a visible explanation.
-DR5.4 Command failures shall be shown to the user and logged.
+DR5.4 Command failures shall be shown to the user and logged. Identical consecutive failures shall be coalesced into one log entry with a repeat count.
+DR5.7 A repeat of a command that is still in flight shall be neither sent nor logged. Distinct commands are not blocked (D01 SB-006).
 DR5.5 In mock mode, results shall be deterministic for a given seed.
 DR5.6 In mock mode, CPU overload shall not drive the supervisor to SAFE STOP. It shall show AI response latency exceeding the validity window, the supervisor at DEGRADED, the SafeBeat control-loop period remaining near 10 ms, and the naive loop period degrading.
 
@@ -87,6 +90,8 @@ DR9.1 "Reset scenario" shall return the mock scenario to its deterministic initi
 DR9.2 "Recover" shall send `REQUEST_RECOVERY` and be enabled only when the reported state is SAFE STOP.
 DR9.3 "Clear faults" shall send `CLEAR_FAULTS` and be enabled only when faults are active.
 DR9.4 Reset shall need no confirmation when no fault is active and one inline confirmation when a fault is active.
+DR9.6 The recovery hint shall describe the mock behaviour: Recover restarts SafeBeat's AI (ending AI termination); other active faults remain and re-validation then returns DEGRADED (CPU overload) or SAFE STOP (AI delay).
+DR9.7 The naive controller shall not benefit from SafeBeat's supervisor: SafeBeat recovery does not restart the naive control loop. Only Clear faults or Reset restarts it.
 DR9.5 Recovery and reset semantics are provisional. Whether recovery is operator-triggered or automatic is an open team decision.
 
 ## DR10 Mock labelling
@@ -97,7 +102,7 @@ DR10.3 No UI text, doc or comment shall present mock values as measured results.
 ## DR11 Responsive layout
 DR11.1 Supported widths 360 to 1920 px, desktop-first presentation.
 DR11.2 Below 1024 px panels stack in this order: supervisor, fault controls, recovery controls, latency, comparison, robot view, vitals, event log.
-DR11.3 No horizontal page scroll at 360 px. Touch targets at least 44 px.
+DR11.3 No horizontal page scroll at 360 px. Touch targets at least 44 by 44 px, including the event log filters.
 
 ## DR12 Replaceable adapter
 DR12.1 All data and commands pass through a `TelemetryAdapter` interface.
@@ -106,12 +111,20 @@ DR12.3 Selection by `VITE_TELEMETRY_SOURCE=mock|qnx`, default `mock`.
 DR12.4 A `QnxTelemetryAdapter` stub shall compile and report "not implemented" without breaking mock mode.
 DR12.5 Inbound frames shall be runtime-validated. Invalid frames are dropped, counted and surfaced.
 DR12.6 The contract shall be marked PROVISIONAL in code and docs.
+DR12.8 Each frame carries a `sessionId` (1 to 64 characters). Producers must start a new session id on restart or intentional reset.
 DR12.7 The browser shall not use raw TCP. A bridge (for example WebSocket) between the team's metrics source and the browser is required for real integration and is outside our scope.
+
+## DR13 Telemetry health (D01 SB-002)
+DR13.1 The dashboard shall show connection status, telemetry health and the reported supervisor state as separate items. Health is one of LIVE, STALE, INVALID, NO DATA, DISCONNECTED or UNAVAILABLE.
+DR13.2 Health is LIVE only while connected with an accepted frame received within the freshness limit (`VITE_TELEMETRY_STALE_MS`, default 500 ms, range 100 to 60000). Rejected (out-of-order) frames do not refresh freshness.
+DR13.3 When health is not LIVE, a banner shall say that values are last known, not current, and that the current supervisor state is unknown. It shall show the time since the last valid frame and its scenario time. Data panels shall be tagged LAST KNOWN, and the supervisor panel shall show the state as "Last reported" without the live state styling.
+DR13.4 The dashboard shall never synthesise a supervisor state (in particular not SAFE STOP) because telemetry is missing. It remains an observer.
+DR13.5 Reconnect followed by a fresh accepted frame returns health to LIVE.
 
 ## Non-functional requirements
 N1 Determinism: the same seed and tick sequence produce identical frames.
-N2 Performance: UI update capped at 20 Hz. All timers bounded and cleared on teardown. All buffers bounded (history 600, events 200, batch queue 600).
-N3 Accessibility: WCAG 2.1 AA contrast, keyboard operable, no colour-only encoding, reduced motion respected.
+N2 Performance: at most 20 React root commits per second in steady telemetry, measured in the production build (`scripts/measure-commits.mjs`). Routine telemetry flushes at 10 Hz; charts refresh at most 4 Hz (each costs about 2 Recharts commits); safety-relevant changes (supervisor state, faults, path status, keep-out, AI link, events) are flushed immediately and are not delayed for the budget (D01 SB-005). The mock clock is monotonic; a stall longer than the catch-up cap is reported as an event. All timers bounded and cleared on teardown. All buffers bounded (history 600, events 200, batch queue 600).
+N3 Accessibility: WCAG 2.1 AA contrast (4.5:1 for small text, checked for the colour tokens), keyboard operable, no colour-only encoding, reduced motion respected.
 N4 Offline: no network at runtime, no external fonts.
 N5 Quality gates: typecheck, lint, test and build pass.
 N6 Portability: everything in `dashboard/`, no absolute paths.

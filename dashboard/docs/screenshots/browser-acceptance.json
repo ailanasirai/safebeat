@@ -1,7 +1,7 @@
 {
-  "url": "http://localhost:4317/",
-  "ranAt": "2026-12-10T08:20:22.301Z",
-  "passed": 47,
+  "url": "http://127.0.0.1:4322/",
+  "ranAt": "2026-12-10T11:22:44.491Z",
+  "passed": 62,
   "failed": 0,
   "checks": [
     {
@@ -42,12 +42,12 @@
     {
       "name": "S2 CPU overload reaches DEGRADED",
       "pass": true,
-      "detail": "NORMAL -> DEGRADED"
+      "detail": "DEGRADED"
     },
     {
       "name": "S2 CPU overload never reaches SAFE STOP (15 s observed)",
       "pass": true,
-      "detail": "NORMAL,DEGRADED"
+      "detail": "DEGRADED"
     },
     {
       "name": "S2 rule R1 reported",
@@ -68,6 +68,11 @@
       "name": "Mock banner still visible under fault",
       "pass": true,
       "detail": ""
+    },
+    {
+      "name": "D01 keep-out label not covered by the naive arm marker",
+      "pass": true,
+      "detail": "separate"
     },
     {
       "name": "No horizontal overflow at 1920px (03-desktop-1920-cpu-overload-degraded)",
@@ -205,6 +210,71 @@
       "detail": "scrollWidth 1920"
     },
     {
+      "name": "D01 SB-002 mock telemetry reported LIVE, no stale banner",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 SB-002 supervisor state shown as current when live",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 SB-004 \"Over 10 ms\" consistent with the 10 ms target",
+      "pass": true,
+      "detail": "peak 10.1 ms, over 37"
+    },
+    {
+      "name": "D01 SB-006 40 rapid clicks inject one fault and log no duplicate rejections",
+      "pass": true,
+      "detail": "injected 1, failure entries 0"
+    },
+    {
+      "name": "D01 SB-006 burst still reaches SAFE STOP",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 recovery hint matches mock behaviour (termination + CPU)",
+      "pass": true,
+      "detail": "Recover restarts the AI (ends the AI process termination) and re-validates. CPU overload stays active, so re-validation returns to DEGRADED until it is cleared."
+    },
+    {
+      "name": "D01 Recover with CPU still active re-validates to DEGRADED",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 naive loop not restarted by SafeBeat recovery",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 Clear faults restarts the naive controller",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 back to NORMAL",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D01 small label text contrast >= 4.5:1 (computed colours)",
+      "pass": true,
+      "detail": "rgb(135, 148, 162) on rgb(17, 24, 33) = 5.77:1"
+    },
+    {
+      "name": "D01 event log filter buttons >= 44x44 px at 360 px",
+      "pass": true,
+      "detail": "[[44,44],[44,44],[64,44],[56,44]]"
+    },
+    {
+      "name": "D01 reset before soak",
+      "pass": true,
+      "detail": ""
+    },
+    {
       "name": "Latency history bounded at 600 samples",
       "pass": true,
       "detail": "600 samples after 35 s"
@@ -212,7 +282,7 @@
     {
       "name": "Scenario time keeps pace with wall clock",
       "pass": true,
-      "detail": "60.9 s scenario over 60.7 s wall"
+      "detail": "60.5 s scenario over 60.5 s wall"
     },
     {
       "name": "Event log bounded at 200",
@@ -222,17 +292,22 @@
     {
       "name": "DOM node count does not grow (warm)",
       "pass": true,
-      "detail": "4168 -> 1224"
+      "detail": "2219 -> 1081"
     },
     {
       "name": "Event listener count stable",
       "pass": true,
-      "detail": "1908 -> 1917"
+      "detail": "1896 -> 1900"
     },
     {
       "name": "JS heap growth below 10 MB over 60 s (warm)",
       "pass": true,
-      "detail": "22.89 MB -> 22.59 MB"
+      "detail": "14.81 MB -> 13.57 MB"
+    },
+    {
+      "name": "D01 SB-005 React commits <= 20/s during telemetry (production build)",
+      "pass": true,
+      "detail": "16.77 commits/s, 20.01 frames/s over 60.5 s"
     },
     {
       "name": "No browser console errors, warnings or exceptions",

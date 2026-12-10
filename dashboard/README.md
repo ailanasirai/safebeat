@@ -2,13 +2,13 @@
 
 Monitoring dashboard for SafeBeat, a safety layer between an AI planner and a simulated assistive medical robot on QNX 8.0.
 
-**Status:** P05, first working version. Runs entirely on **mock telemetry** from a deterministic scripted scenario player. No value shown is a measured QNX result. The telemetry contract is **provisional** (`schemaVersion: 0`).
+**Status:** P05 plus D01 acceptance corrections. Runs entirely on **mock telemetry** from a deterministic scripted scenario player. No value shown is a measured QNX result. The telemetry contract is **provisional** (`schemaVersion: 0`).
 
 Everything for the dashboard lives in this `dashboard/` folder. Run every command below from here. Specs and steering are in `../.kiro/specs/safebeat-dashboard/` and `../.kiro/steering/dashboard-*.md`.
 
 ## Requirements
-- Node.js 20 or newer (tested with 24.11.1) and npm.
-- No network access at runtime.
+- App: Node.js 20 or newer (tested with 24.11.1) and npm. No network access at runtime.
+- Dev-only browser checks: Node.js 22 or newer (they use the global `WebSocket`) and Chrome or Chromium.
 
 ## Commands
 ```bash
@@ -16,43 +16,68 @@ npm ci                 # clean install from package-lock.json
 npm run dev            # dev server on http://localhost:5173
 npm run typecheck      # tsc strict
 npm run lint           # eslint, zero warnings, layer-boundary rules
-npm test               # vitest: unit, component, scenario, architecture
+npm test               # vitest: unit, component, scenario, regression, architecture
 npm run build          # production build into dist/
 npm run preview        # serve dist/
 npm run check          # all four gates
-
-# Real-browser acceptance (needs Chrome). Start preview first:
-npx vite preview --port 4317 --strictPort
-npm run acceptance:browser -- http://localhost:4317/ "C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
-The browser run writes screenshots and `docs/screenshots/browser-acceptance.json`.
+
+### Real-browser checks (dev only)
+The browser is taken from the optional last argument, then `CHROME_PATH`, then common install paths on Windows, macOS and Linux.
+```bash
+npm run build && npx vite preview --port 4317 --strictPort
+npm run acceptance:browser -- http://localhost:4317/        # full suite, screenshots, commit budget
+node scripts/measure-commits.mjs http://localhost:4317/ 30   # React commits per second (N2)
+
+# SB-003 chart gaps (renders the real chart with synthetic gapped data):
+npx vite build scripts/chart-harness --config vite.config.ts --outDir .tmp-chart --emptyOutDir
+node scripts/serve-static.mjs .tmp-chart 4324 & node scripts/chart-gap-check.mjs http://127.0.0.1:4324/
+
+# SB-001/SB-002 ordering and telemetry health (scripted adapter, real Dashboard):
+npx vite build scripts/health-harness --config vite.config.ts --outDir .tmp-health --emptyOutDir
+node scripts/serve-static.mjs .tmp-health 4326 & node scripts/health-check.mjs http://127.0.0.1:4326/
+
+# Unavailable source (QNX stub build):
+VITE_TELEMETRY_SOURCE=qnx npx vite build --outDir .tmp-qnx --emptyOutDir
+node scripts/serve-static.mjs .tmp-qnx 4325 & node scripts/qnx-unavailable-check.mjs http://127.0.0.1:4325/
+```
+Results and screenshots go to `docs/screenshots/`.
 
 ## Configuration (`.env.local`, see `.env.example`)
 | Variable | Default | Meaning |
 |---|---|---|
-| `VITE_TELEMETRY_SOURCE` | `mock` | `mock` or `qnx` (`qnx` is a stub that reports "Source unavailable") |
+| `VITE_TELEMETRY_SOURCE` | `mock` | `mock` or `qnx` (`qnx` is a stub that reports UNAVAILABLE) |
 | `VITE_MOCK_SEED` | `1` | Seed for the deterministic mock |
 | `VITE_MOCK_TICK_MS` | `50` | Mock frame interval, 20 to 1000 ms |
+| `VITE_TELEMETRY_STALE_MS` | `500` | Freshness limit. With no accepted frame for longer than this, telemetry shows as STALE or INVALID (100 to 60000) |
 | `VITE_QNX_BRIDGE_URL` | empty | Reserved for the future bridge |
 
+## Telemetry health and ordering
+- **Separate indicators:** the header shows the link status and telemetry health side by side. Health is LIVE, STALE, INVALID, NO DATA, DISCONNECTED or UNAVAILABLE, and it is separate from the supervisor state that telemetry reports.
+- **When telemetry is not LIVE:** a banner states that values are last known and that the current supervisor state is unknown, with the age of the last valid frame. The supervisor card shows the state as "Last reported", and data panels are tagged LAST KNOWN.
+- **No inferred state:** the dashboard never invents a supervisor state, including SAFE STOP. It only observes.
+- **Frame ordering:** frames are ordered per `sessionId`. A duplicate, older or time-regressing frame is rejected and counted separately from malformed frames, so it never replaces a newer state. A new session id starts a new window. Reset retires the session. See `src/domain/ordering.ts`.
+
 ## Demo sequence
-1. Start: supervisor NORMAL, both loops near 10 ms.
+1. **Start:** supervisor NORMAL, both loops near 10 ms.
 2. **CPU overload (S2):** AI latency rises past the 50 ms validity window and the supervisor goes DEGRADED (R1). It stays DEGRADED and never reaches SAFE STOP. The SafeBeat loop holds about 10 ms. The naive loop period and deadline misses grow, and its arm drifts into the keep-out zone. Then **Clear faults**.
 3. **AI delay 200 ms (S3):** the supervisor goes DEGRADED (R1), then SAFE STOP after 2 s of late commands. Next **Clear faults**, then **Recover**: RECOVER for 1.5 s, then NORMAL.
-4. **AI process termination (S4):** SAFE STOP (R5) at the 100 ms heartbeat timeout. The naive control loop goes down with the AI. Press **Recover** to restart the AI.
-5. **Reset scenario:** restores the initial deterministic state. When a fault is active it asks for confirmation first.
+4. **AI process termination (S4):** SAFE STOP (R5) at the 100 ms heartbeat timeout. The naive control loop goes down with the AI. **Recover** restarts SafeBeat's AI only. The naive controller has no supervisor and stays down until **Clear faults** or **Reset**.
+5. **Reset scenario:** restores the initial deterministic state and starts a new telemetry session. When a fault is active it asks for confirmation first.
 
 ## Architecture
 `ui -> state -> transport -> simulation -> domain`. ESLint and `tests/architecture` enforce this order.
 
-- `src/domain`: provisional telemetry types, runtime guards (`parseFrame`), constants, geometry.
+- `src/domain`: provisional telemetry types, runtime guards (`parseFrame`), ordering policy, constants (timing display and UI budget rules), geometry, gap-preserving decimation.
 - `src/simulation`: the scripted mock player. It is **not** the supervisor and holds no real safety logic.
-- `src/transport`: the `TelemetryAdapter` interface, `MockTelemetryAdapter`, and the `QnxTelemetryAdapter` stub. Only `createAdapter.ts` picks a concrete adapter.
-- `src/state`: reducer, bounded buffers (600 samples, 200 events, 600 queued items), and a provider that flushes to React at 20 Hz or less.
+- `src/transport`: the `TelemetryAdapter` interface, `MockTelemetryAdapter` (monotonic clock, bounded catch-up, stall warning), and the `QnxTelemetryAdapter` stub. Only `createAdapter.ts` picks a concrete adapter.
+- `src/state`: reducer (ordering, health, bounded buffers of 600 samples, 200 events and 600 queued items) and a provider. The provider flushes routine telemetry at 10 Hz, refreshes charts at up to 4 Hz, and delivers safety-relevant changes immediately. Steady state stays at 20 React commits/s or fewer.
 - `src/ui`: presentational panels. They show the supervisor state that telemetry reports and never decide safety.
 
 ## Integration notes
-Browsers cannot open raw TCP. The team's Python simulator speaks newline-delimited JSON over TCP (`t_ms, arm_x, arm_y, hr, spo2` in, `vx, vy` out). That is the simulator protocol, not the dashboard protocol. Real integration needs a bridge, for example WebSocket, in front of the QNX metrics logger. That adapter would map messages to `TelemetryFrame` and call `ingestFrame()`. The transport, schema, units, fault acknowledgement and recovery semantics are still open team decisions.
+Browsers cannot open raw TCP. The team's Python simulator speaks newline-delimited JSON over TCP (`t_ms, arm_x, arm_y, hr, spo2` in, `vx, vy` out). That is the simulator protocol, not the dashboard protocol.
+
+Real integration needs a bridge, for example WebSocket, in front of the QNX metrics logger. That adapter would map messages to `TelemetryFrame`, including a per-run `sessionId`, and call `ingestFrame()`. The transport, schema, units, fault acknowledgement and recovery semantics are still open team decisions.
 
 ## Third-party licences (runtime)
 React, React DOM, react-is (MIT), Recharts (MIT), Lucide React (ISC).

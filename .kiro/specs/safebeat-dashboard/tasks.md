@@ -37,6 +37,16 @@ Commit note: P01 to P05 were implemented in one pass and committed per phase. Th
 - [x] 5.3 Full layout, banner, header, footer, responsive stack.
 - [x] 5.4 `dashboard/docs/acceptance-checklist.md`, real-browser acceptance script, screenshots.
 
+## D01 Codex A01 defect remediation
+- [x] SB-001 (P0) per-session frame ordering (`domain/ordering.ts`), `sessionId` in the contract, rejection counts and first-per-reason logging.
+- [x] SB-002 (P0) telemetry health separate from link and state; freshness limit `VITE_TELEMETRY_STALE_MS`; historical display; no fabricated state.
+- [x] SB-003 (P1) gap-preserving per-series decimation; production-browser gap harness.
+- [x] SB-004 (P1) "Over N ms" strictly above target; marker tolerance stated; deadline misses distinguished.
+- [x] SB-005 (P2) commit attribution; 10 Hz routine flush, charts at most 4 Hz, safety changes immediate; at most 20 commits/s measured.
+- [x] SB-006 (P2) synchronous in-flight guard; coalesced identical failures.
+- [x] Report items: 44 px filter targets, recovery hint, contrast tokens, monotonic mock clock with stall event, portable browser tooling, `tsconfig.json` whitespace, naive not restarted by SafeBeat recovery, keep-out label overlap.
+- Done when: the regression tests fail on the A01 commit and pass now; gates, `npm ci`, the original browser checks and the D01 browser checks pass; the PR is updated.
+
 ## P06 and P07 (after Codex acceptance, not started)
 - Hardening and accessibility pass.
 - Integration contract doc, architecture doc, demo script.

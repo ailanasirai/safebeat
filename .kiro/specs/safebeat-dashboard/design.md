@@ -37,7 +37,10 @@ interface AiMetrics {
 }
 interface PathSnapshot { status: PathStatus; loop: LoopMetrics; arm: Vec2; insideKeepOut: boolean }
 interface TelemetryFrame {
-  schemaVersion: 0; source: 'mock' | 'qnx'; seq: number; tMs: number;
+  schemaVersion: 0; source: 'mock' | 'qnx';
+  sessionId: string;   // D01: ordering scope; new id on producer restart or reset
+  seq: number;         // strictly increasing within a session
+  tMs: number;         // non-decreasing within a session
   timing: TimingTargets;
   supervisor: { state: SupervisorState; sinceMs: number; reason: string | null; activeRule: SafetyRuleId | null };
   activeFaults: FaultKind[];
@@ -137,3 +140,67 @@ Charts: Recharts `LineChart`, animation off, `ReferenceLine` at target from `tim
 | D7 | Linear Y axis with dynamic max | Simple and readable. Peak shown numerically |
 | D8 | Tailwind 3 with `tailwind.config.ts` | Matches steering |
 | D9 | No zod | Hand-written guard keeps dependencies minimal |
+
+## 10. D01 corrections (Codex A01 acceptance)
+
+### 10.1 Frame ordering (SB-001)
+`src/domain/ordering.ts` is a pure policy applied by the reducer, so it covers every adapter.
+- Scope: per session (`sessionId`). Within a session a frame is accepted only if `seq` is strictly greater than the last accepted one and `tMs` is not lower.
+- Rejections: `duplicate`, `out-of-order`, `time-regression` and `retired-session`. They are counted in `rejectedFrames`, separately from malformed frames (`droppedFrames`), and logged once per reason per session.
+- New session: an unseen `sessionId` starts a new ordering window and timing history, and retires the previous session. The retired list is bounded at 32.
+- Reset: `RESET` retires the current session, so late pre-reset frames are rejected. The mock starts a new session (`mock-<seed>-<epoch>`) on every reset.
+- Reconnect: ordering is not reset. A producer that restarted must send a new session id; this is part of the provisional contract.
+
+### 10.2 Telemetry health (SB-002)
+State keeps `status` (link), `health` and `latest` (the last accepted frame) separately. `deriveHealth` is pure:
+- `error` gives unavailable.
+- Any other non-connected status gives disconnected.
+- With no accepted frame: invalid if malformed frames arrived, otherwise no-data.
+- Last accepted frame older than `staleAfterMs`: invalid if malformed frames arrived since then, otherwise stale.
+- Otherwise: live.
+
+Receipt times come from the provider's monotonic clock. A 100 ms health timer re-evaluates freshness and commits only when health changes.
+
+When health is not live, the UI shows:
+- the health banner;
+- a "Last reported" supervisor card without live styling, and no `aria-current` step;
+- LAST KNOWN tags on the data panels;
+- a polite "current supervisor state unknown" announcement.
+
+No state is ever synthesised.
+
+### 10.3 Gap-preserving decimation (SB-003)
+`decimateSeries` works on one series at a time. Each bucket emits:
+- the lead-run max;
+- a null at the first gap;
+- the max after the first gap;
+- a trailing null if the bucket ends in a gap.
+
+At most 4 points come from each bucket. Each chart line has its own `data` (Recharts `Line data`). Verified in a production browser with `scripts/chart-harness` and `scripts/chart-gap-check.mjs`.
+
+### 10.4 Timing thresholds (SB-004)
+"Over N ms" means strictly above the reported target. `MARKER_TOLERANCE_MS` (1 ms) applies only to loop-period diamonds and is stated in the caption. The mock's own deadline-miss rule (`MOCK_DEADLINE_TOLERANCE_MS`) lives in the simulation layer, and the UI shows deadline misses only as reported.
+
+### 10.5 UI refresh budget (SB-005)
+Measured in production with the React DevTools commit hook:
+
+| Build | Commits/s |
+|---|---|
+| Original | 36.7 (`useDeferredValue` plus Recharts) |
+| Charts frozen | 10.0 |
+| Each chart refresh | about 1.9 extra (Recharts store sync) |
+
+Design:
+- Routine flush at 10 Hz.
+- Charts refresh at most 4 Hz from `chartHistory`.
+- Safety-relevant frame changes and all events flush immediately (`isSafetyRelevantChange`).
+- No `useDeferredValue`.
+
+Result: at most 20 commits/s in steady telemetry. Fault states are not delayed.
+
+### 10.6 Command handling (SB-006)
+The provider keeps a synchronous in-flight set per command key. A repeat while in flight is neither sent nor logged. Identical consecutive failures are coalesced in the log (`×N`).
+
+### 10.7 Mock adjustments
+- The naive controller is not restarted by SafeBeat's Recover; Clear faults or Reset restarts it.
+- The mock clock uses `performance.now`. A stall beyond 10 catch-up ticks emits a warning event that states how much scenario time was skipped.
