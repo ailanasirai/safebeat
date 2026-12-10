@@ -2,7 +2,7 @@
 
 Monitoring dashboard for SafeBeat, a safety layer between an AI planner and a simulated assistive medical robot on QNX 8.0.
 
-**Status:** P05 plus D01 and D02 acceptance corrections. Runs entirely on **mock telemetry** from a deterministic scripted scenario player. No value shown is a measured QNX result. The telemetry contract is **provisional** (`schemaVersion: 0`).
+**Status:** P05 plus D01, D02 and D03 acceptance corrections. Runs entirely on **mock telemetry** from a deterministic scripted scenario player. No value shown is a measured QNX result. The telemetry contract is **provisional** (`schemaVersion: 0`).
 
 Everything for the dashboard lives in this `dashboard/` folder. Run every command below from here. Specs and steering are in `../.kiro/specs/safebeat-dashboard/` and `../.kiro/steering/dashboard-*.md`.
 
@@ -62,6 +62,7 @@ Results and screenshots go to `docs/screenshots/`.
 
 ## Telemetry and command lifecycle (D02, provisional)
 - **Authorization:** an adapter reports `connecting`, `connected`, `session` and `disconnected` lifecycle events with an increasing `connectionId`. Only a `session` event authorizes a producer session. A frame never authorizes itself, whatever session id it carries.
+- **Connection phases (D03):** each connection id goes CONNECTING, OPEN, CLOSED, in that order only. CLOSED is terminal, so a delayed callback for a closed connection is ignored; a reconnection uses a higher id. Ignored lifecycle events have no effect except a diagnostic counter, and they never settle a command. Adapters attribute every callback to the connection that started it (`ConnectionScope`).
 - **Freshness:** freshness belongs to the connection a frame arrived on. Reconnecting never makes old data LIVE.
 - **Commands:** every command gets a request id and a 5 s acknowledgement timeout (`COMMAND_ACK_TIMEOUT_MS`). Its outcome is accepted, rejected, timed-out or unknown, and it is never retried. Late acknowledgements are ignored and logged.
 - **No blocking:** commands never pause telemetry. Reset, recovery and clear exclude each other, and Recover needs a live, current SAFE STOP.

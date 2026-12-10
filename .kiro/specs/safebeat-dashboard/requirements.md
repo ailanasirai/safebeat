@@ -159,6 +159,22 @@ I8 Memory, queues, command tracking and session metadata stay bounded.
 I9 The dashboard never invents a supervisor state; every displayed state comes from an accepted frame.
 I10 Existing mock scenarios and accepted mandatory features keep working.
 
+### Connection phases (D03, SB-010 and SB-011)
+DR14.13 Each connection id passes through the phases CONNECTING, OPEN and CLOSED, in that order only. Accepted transitions:
+- `connecting(id)` only when `id` is strictly greater than every earlier connection id.
+- `connected(id)` only when `id` is the current id and its phase is CONNECTING.
+- `session(id)` only when `id` is the current id and its phase is OPEN.
+- `disconnected(id)` only when `id` is the current id and its phase is CONNECTING (including an error during establishment) or OPEN.
+Every other lifecycle event is rejected: duplicates, delayed callbacks, callbacks for older ids, `connected` with no prior `connecting`, and anything for a CLOSED id. CLOSED is terminal; a reconnection uses a new, higher id.
+DR14.14 A rejected lifecycle event has no effect except a bounded diagnostic counter (`ignoredLifecycleEvents`). It settles no command, does not reset frame tracking, does not change freshness and does not change session state.
+DR14.15 The reducer and the command registry use one transition decision (`applyLifecycle`). Commands are settled only by accepted transitions that end their context: their connection closed or was replaced, or (except for the reset that requested it) their session was replaced.
+DR14.16 A command is issued only with a context: the current adapter binding, an OPEN connection and an authorized session. Without an authorized session every command is blocked.
+DR14.17 Adapters capture the connection id when a connection starts and attribute every later callback (frames, events, `connected`, `session`, `disconnected`) to that captured id, never to whatever connection is current when an asynchronous callback finally runs.
+
+I11 Once a connection id is CLOSED it never becomes CONNECTING or OPEN again.
+I12 Rejected or ignored lifecycle events cause no command settlement and no authoritative state change.
+I13 Every pending command belongs to a specific binding, an OPEN connection id and an authorized session at issue time.
+
 ## Non-functional requirements
 N1 Determinism: the same seed and tick sequence produce identical frames.
 N2 Performance: at most 20 React root commits per second in steady telemetry, measured in the production build (`scripts/measure-commits.mjs`). Routine telemetry flushes at 10 Hz; charts refresh at most 4 Hz (each costs about 2 Recharts commits); safety-relevant changes (supervisor state, faults, path status, keep-out, AI link, events) are flushed immediately and are not delayed for the budget (D01 SB-005). The mock clock is monotonic; a stall longer than the catch-up cap is reported as an event. All timers bounded and cleared on teardown. All buffers bounded (history 600, events 200, batch queue 600).

@@ -247,3 +247,14 @@ The telemetry hold from D01 is removed. A reset acknowledgement no longer clears
 ### 11.8 Other A02 items
 - `decimateSeries` emits the max of every valid run and a null for every gap inside a bucket. It is correct for any bucket size, and output never exceeds the input length (A02-05).
 - The health harness uses source `mock` and shows a "TEST FIXTURE" overlay (A02-06).
+
+## 12. D03 connection phases (Codex A03)
+
+A03 showed two holes in D02. First, the `open` boolean could not tell CONNECTING apart from a terminal CLOSED, so a delayed `connected(1)` reopened a closed connection 1 (SB-010). Second, the provider settled pending commands before the lifecycle policy had decided whether an event was valid, so an obsolete `session(1)` callback settled a command issued on connection 2 (SB-011).
+
+- **Phases:** `LifecycleState.phase` is one of `idle`, `connecting`, `open` or `closed` (replacing `open`). `applyLifecycle` returns either `{ accepted: true, kind, next }` or `{ accepted: false, reason }`. It accepts only the transitions in DR14.13; CLOSED is terminal and new connections need a higher id.
+- **One decision:** before handling a lifecycle event, the provider flushes its queue so the synchronous mirror is current. It then computes `applyLifecycle(mirror.lifecycle, event)`, the same pure function and the same input the reducer will see, and applies the event. Commands are settled only from an accepted decision: `closed` ends commands on that id, `connecting` with a higher id ends commands on older ids, and an authorized new session ends non-reset commands of other sessions. A rejected decision only increments `ignoredLifecycleEvents` in the reducer; it does not touch commands or frame tracking.
+- **Command context:** the policy blocks every command unless the connection is OPEN and a session is authorized, so every registered command has a binding, connection id and session id (I13).
+- **Adapter attribution:** `AdapterBase.beginConnection()` returns a `ConnectionScope` that captures the id. Its `markConnected`, `authorize`, `ingestFrame`, `ingestEvent` and `end` always attribute to that id. The convenience methods that use the current connection remain for synchronous adapters such as the mock.
+- **Models:** both seeded models now generate delayed, duplicate, illegal and establishment-time lifecycle events. They check I11 to I13 against a reference written from DR14.13, not from `applyLifecycle`.
+- **Chart cadence (non-blocking):** the chart refresh gap is 90% of 250 ms (225 ms) to absorb timer jitter, which allows up to 4.44 refreshes per second. A03 measured 4.21 Hz during fault cycles. This is documented, not changed in D03.

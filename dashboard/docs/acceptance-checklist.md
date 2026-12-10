@@ -1,4 +1,4 @@
-# Acceptance checklist (P01 to P05, plus D01 and D02)
+# Acceptance checklist (P01 to P05, plus D01, D02 and D03)
 
 This checklist maps each requirement in `.kiro/specs/safebeat-dashboard/requirements.md` to its evidence.
 
@@ -64,5 +64,11 @@ This checklist maps each requirement in `.kiro/specs/safebeat-dashboard/requirem
 | DR14.12 availability policy | D02 (Recover during reset, reset during recovery, repeated reset, fault during reset, Recover while stale or unavailable); Commands model I5 and conflict check; Lifecycle "Recover and fault injection blocked", "Recovery blocked while stale" |
 | A02-05 general decimation | Unit and Reg decimation tests; Gap browser check |
 | A02-06 fixture labelling | Lifecycle "Harness is labelled as a TEST FIXTURE"; overlay visible in the d01/d02 harness screenshots |
+| DR14.13 connection phases, CLOSED terminal (SB-010) | D03 SB-010 cases 1 to 10 and the scope-attribution test; Model I11 (reducer and provider); Lifecycle "D03 SB-010" checks (3) |
+| DR14.14 ignored lifecycle events are inert | D03 `inert` assertions; Model I12 (full-state comparison in the reducer model, no settlement in the provider model) |
+| DR14.15 one transition decision for reducer and commands (SB-011) | D03 SB-011 cases 1 to 10; Commands model I12; Lifecycle "D03 SB-011" checks (2) |
+| DR14.16 command context | D03 "I13: without an authorized session every command is blocked"; Commands model I13 |
+| DR14.17 adapter connection scopes | D03 "adapter scopes attribute late callbacks to their own connection"; Commands model old-scope callbacks |
+| D03 mutations | Reopening a closed id fails 20 tests (4 D03, 12 reducer-model blocks, 4 provider-model blocks); settling on an unvalidated session event fails 6 (D03 SB-011 cases 1 and 9, 4 provider-model blocks) |
 
 Manual checks for Codex: visual quality and hierarchy at 1920 px for the demo; the diamond markers; keyboard-only walkthrough (P06 will go deeper).

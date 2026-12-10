@@ -1,6 +1,6 @@
 {
   "url": "http://127.0.0.1:4317/",
-  "ranAt": "2026-12-10T14:47:46.689Z",
+  "ranAt": "2026-12-10T17:57:31.169Z",
   "passed": 62,
   "failed": 0,
   "checks": [
@@ -222,7 +222,7 @@
     {
       "name": "D01 SB-004 \"Over 10 ms\" consistent with the 10 ms target",
       "pass": true,
-      "detail": "peak 10.1 ms, over 36"
+      "detail": "peak 10.1 ms, over 37"
     },
     {
       "name": "D01 SB-006 40 rapid clicks inject one fault and log no duplicate rejections",
@@ -282,7 +282,7 @@
     {
       "name": "Scenario time keeps pace with wall clock",
       "pass": true,
-      "detail": "60.6 s scenario over 60.6 s wall"
+      "detail": "61.3 s scenario over 61.3 s wall"
     },
     {
       "name": "Event log bounded at 200",
@@ -292,22 +292,22 @@
     {
       "name": "DOM node count does not grow (warm)",
       "pass": true,
-      "detail": "2242 -> 1094"
+      "detail": "2237 -> 1134"
     },
     {
       "name": "Event listener count stable",
       "pass": true,
-      "detail": "1892 -> 1896"
+      "detail": "1892 -> 1914"
     },
     {
       "name": "JS heap growth below 10 MB over 60 s (warm)",
       "pass": true,
-      "detail": "14.96 MB -> 13.61 MB"
+      "detail": "16.05 MB -> 10.57 MB"
     },
     {
       "name": "D01 SB-005 React commits <= 20/s during telemetry (production build)",
       "pass": true,
-      "detail": "16.77 commits/s, 20.01 frames/s over 60.6 s"
+      "detail": "16.50 commits/s, 19.99 frames/s over 61.3 s"
     },
     {
       "name": "No browser console errors, warnings or exceptions",

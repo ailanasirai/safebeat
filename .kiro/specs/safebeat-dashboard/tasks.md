@@ -58,6 +58,15 @@ Commit note: P01 to P05 were implemented in one pass and committed per phase. Th
 - [x] 8 Browser lifecycle checks; harness labelled as a fixture; general decimation fix (A02-05).
 - Done when: the mandatory tests pass, all invariants hold over every seeded sequence, gates, `npm ci`, `npm audit` and all browser checks pass, the soak stays at 20 commits/s or fewer, and the PR is updated.
 
+## D03 Connection phases (Codex A03)
+- [x] SB-010 explicit phases, terminal CLOSED, transition validation (`domain/ordering.ts`).
+- [x] SB-011 provider settles commands only from the shared accepted decision; ignored events inert.
+- [x] Command context requires OPEN connection and authorized session (I13).
+- [x] Adapter connection scopes capture the originating id.
+- [x] Regression tests for all 20 mandatory cases; models extended with I11 to I13; mutation checks.
+- [x] Browser startup and resize checks wait for readiness and report it (A03 transient first-run failures).
+- Done when: both A03 reproductions pass, both mutations are caught, all gates and browser checks pass, and the PR is updated.
+
 ## P06 and P07 (after Codex acceptance, not started)
 - Hardening and accessibility pass.
 - Integration contract doc, architecture doc, demo script.

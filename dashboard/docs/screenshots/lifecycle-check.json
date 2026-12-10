@@ -1,13 +1,13 @@
 {
   "url": "http://127.0.0.1:4326/",
-  "ranAt": "2026-12-10T14:45:01.333Z",
-  "passed": 18,
+  "ranAt": "2026-12-10T17:54:03.695Z",
+  "passed": 23,
   "failed": 0,
   "results": [
     {
       "name": "Harness is labelled as a TEST FIXTURE and starts LIVE",
       "pass": true,
-      "detail": "live"
+      "detail": " after 1224 ms"
     },
     {
       "name": "Reaches SAFE STOP",
@@ -27,7 +27,7 @@
     {
       "name": "SB-007 replay of the first session after 40 transitions is rejected (no cache eviction replay)",
       "pass": true,
-      "detail": "health stale, rejected 1 -> 8"
+      "detail": "health stale, rejected 2 -> 9"
     },
     {
       "name": "SB-007 explicit re-authorization restores LIVE",
@@ -50,19 +50,44 @@
       "detail": ""
     },
     {
+      "name": "D03 SB-010 delayed connected/session/frame of a closed connection are rejected while LIVE",
+      "pass": true,
+      "detail": "rejected 10 -> 11, frame 35"
+    },
+    {
+      "name": "D03 SB-010 after disconnect, delayed callbacks of that connection never restore LIVE",
+      "pass": true,
+      "detail": "health disconnected"
+    },
+    {
+      "name": "D03 SB-010 legitimate reconnection with a higher id restores LIVE",
+      "pass": true,
+      "detail": ""
+    },
+    {
+      "name": "D03 SB-011 command still pending after obsolete session callbacks",
+      "pass": true,
+      "detail": "pending shown: true, log has unknown: false"
+    },
+    {
+      "name": "D03 SB-011 the real acknowledgement is accepted (no unknown, no late-ack entry)",
+      "pass": true,
+      "detail": "log clean"
+    },
+    {
       "name": "SB-009 reset sent and pending",
       "pass": true,
-      "detail": "click clicked, faults disabled true"
+      "detail": "last command RESET_SCENARIO, confirm missing, faults disabled true"
     },
     {
       "name": "SB-009 routine telemetry keeps publishing while reset is pending",
       "pass": true,
-      "detail": "frame 53 -> 65"
+      "detail": "frame 129 -> 140"
     },
     {
       "name": "SB-009 urgent safety change visible while reset is pending",
       "pass": true,
-      "detail": "15 ms after injection"
+      "detail": "31 ms after injection"
     },
     {
       "name": "SB-009 Recover and fault injection are blocked while reset is pending",
