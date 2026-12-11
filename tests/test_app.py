@@ -31,7 +31,7 @@ GUARD = 5.0
 
 
 class ZeroPolicy(FreshnessPolicy):
-    """Test-only. Not a team-approved freshness policy (D6 is pending)."""
+    """Test-only zero-velocity stand-in. Production uses the D6 HoldStillPolicy (simulator/velocity.py)."""
 
     def velocity(self, state, last_command):
         return Velocity(0.0, 0.0)

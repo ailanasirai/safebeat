@@ -111,9 +111,10 @@ class IntegrationNoteTests(unittest.TestCase):
 
     def test_pending_decisions_are_listed(self):
         pending = section(self.note, "Pending decisions")
-        for decision in ("D1", "D2", "D5", "D7", "D8", "D21", "D25"):
+        for decision in ("D5", "D7", "D8", "D21", "D25"):
             self.assertRegex(pending, rf"(?m)^\| {decision} \|", msg=decision)
-        self.assertNotRegex(pending, r"(?m)^\| D6 \|")  # D6 is team-confirmed and documented separately
+        for confirmed in ("D1", "D2", "D6"):  # team-confirmed and documented in their own sections
+            self.assertNotRegex(pending, rf"(?m)^\| {confirmed} \|", msg=confirmed)
         self.assertIn("not approved", self.note)
         self.assertIn("acknowledgement of Requirements 12.5 and 12.6 is **outstanding**", self.note)
 
@@ -178,8 +179,19 @@ class IntegrationNoteTests(unittest.TestCase):
         self.assertIn("raise `ArbitrationPendingError` unless the caller injects a rule", self.note)
         self.assertNotRegex(self.note, r"(?i)stale (command|commands) (are|is) (held|zeroed)")
 
-    def test_no_port_numbers_are_documented(self):
-        self.assertIsNone(re.search(r"\bport\s*[:=]?\s*\d{2,5}\b", self.note, re.I))
+    def test_confirmed_network_configuration_is_documented(self):
+        network = section(self.note, "Network configuration")
+        self.assertRegex(network, r"\| A \(arm link\) \| `listen` \| `0\.0\.0\.0` \| 5000 \|")
+        self.assertRegex(network, r"\| P \(proposal link\) \| `listen` \| `0\.0\.0\.0` \| 5001 \|")
+        self.assertIn("the QNX Supervisor connects to the Simulator", network)
+        self.assertIn("both ports stay configurable", network)
+        self.assertIn("no built-in default", network)
+        self.assertIn("D1, D2, D6, D15, D18, D19", self.note)
+
+    def test_only_the_confirmed_port_numbers_are_documented(self):
+        numbers = set(re.findall(r"\bport\s*[:=]?\s*(\d{2,5})\b", self.note, re.I))
+        numbers |= set(re.findall(r"\| (\d{4,5}) \|", section(self.note, "Network configuration")))
+        self.assertEqual(numbers, {"5000", "5001"})
         self.assertNotIn("9000", self.note)
 
     def test_trusted_network_and_disclaimer(self):
@@ -197,6 +209,12 @@ class ReadmeSimulatorSectionTests(unittest.TestCase):
         # The committed README is the single line "# safebeat". It must stay the first line.
         self.assertEqual(self.readme.splitlines()[0], "# safebeat")
         self.assertEqual(re.findall(r"^## .*$", self.readme, re.M), ["## Simulator"])
+
+    def test_confirmed_network_setup_replaces_the_undecided_statement(self):
+        self.assertNotIn("none is decided yet", self.readme)
+        for text in ("`0.0.0.0`", "Connection A on port 5000", "Connection P on port 5001",
+                     "the QNX Supervisor connects to it", "Both ports remain configurable"):
+            self.assertIn(text, self.simulator)
 
     def test_nonexistent_cli_and_port_defaults_are_gone(self):
         for stale in ("python -m simulator", "--host", "--port", "--interval", "--target-x", "--speed", "9000"):
