@@ -6,6 +6,7 @@ stop condition, so every exchange is deterministic. Test-only values throughout.
 
 import select
 import socket
+import time
 import unittest
 
 from simulator import protocol as p
@@ -20,7 +21,14 @@ from simulator.driver import (
 )
 from simulator.loop import ArbitrationPendingError, PendingPriorityArbiter, ProposalArbiter, SingleSourceArbiter
 from simulator.transport import ConnectionAExitRequested
-from simulator.velocity import FreshnessPolicy, MultipleCommandsError, PolicyPendingError, Velocity
+from simulator.velocity import (
+    FreshnessPolicy,
+    HoldStillPolicy,
+    MultipleCommandsError,
+    PolicyPendingError,
+    UnresolvedFreshnessPolicy,
+    Velocity,
+)
 from tests.test_config import base_config, external_config, r2_section, r3_section
 
 LOCAL = "127.0.0.1"
@@ -95,6 +103,12 @@ class TcpRig:
         self.driver.open()
         self.supervisor_a = self._connect(self.sim.connection_a.bound_port)
         self.supervisor_p = self._connect(self.sim.connection_p.bound_port) if self.sim.connection_p else None
+        # A client-side connect can complete before the listener has the connection
+        # queued, so cycle 0 could still see Connection A as down. Wait until each
+        # adapter has accepted its peer before any cycle runs.
+        self._wait_until_accepted(self.sim.connection_a)
+        if self.sim.connection_p is not None:
+            self._wait_until_accepted(self.sim.connection_p)
         self.telemetry = []
         self.proposals = []
 
@@ -102,6 +116,22 @@ class TcpRig:
         peer = Peer(socket.create_connection((LOCAL, port), timeout=GUARD))
         self.test.addCleanup(peer.close)
         return peer
+
+    @staticmethod
+    def _wait_until_accepted(adapter):
+        """Event-driven: block on the listener until it is readable, then let the adapter accept.
+
+        Uses the adapter's own accept path (``_poll``), which neither reads data
+        nor advances its cycle counter, so the first simulated cycle is unchanged.
+        GUARD only fails a hung test; it never paces the run.
+        """
+        deadline = time.monotonic() + GUARD
+        while not adapter.is_connected():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError(f"{adapter._label} did not accept its peer within {GUARD} s")
+            select.select(adapter.watch_sockets(), [], [], remaining)
+            adapter._poll()
 
     def approve_all(self, result):
         """Stop condition used as the stub Supervisor's turn between cycles. Never stops."""
@@ -286,8 +316,15 @@ class ShutdownTests(unittest.TestCase):
 
 
 class PendingDecisionTests(unittest.TestCase):
-    def test_d6_no_policy_raises_on_the_first_quiet_cycle_and_still_closes(self):
-        driver, sim, log = spy_driver(self, policy=None)
+    def test_d6_default_policy_holds_still_and_runs(self):
+        driver, sim, log = spy_driver(self, policy=None)  # no policy injected: D6 hold-still applies
+        self.assertIsInstance(sim.selector._policy, HoldStillPolicy)
+        self.assertEqual(driver.run(max_cycles=3), RunResult(3, "cycle_limit"))
+        self.assertEqual(sim.arm.position, Position(0.0, 0.0))
+        self.assertEqual(log[-2:], ["a.close", "p.close"])
+
+    def test_an_injected_unresolved_policy_still_raises_and_closes(self):
+        driver, sim, log = spy_driver(self, policy=UnresolvedFreshnessPolicy())
         with self.assertRaises(PolicyPendingError):
             driver.run(max_cycles=3)
         self.assertEqual(log[-2:], ["a.close", "p.close"])

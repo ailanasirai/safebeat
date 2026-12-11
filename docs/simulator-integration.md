@@ -4,7 +4,7 @@ This note is for the team members integrating the QNX Safety Supervisor, the AI 
 
 > Placeholder values, not team-approved, not clinical or safety limits. This is a hackathon simulation. It makes no clinical safety claim and is not certified for any medical or safety use.
 
-**Status.** Requirements Revision 6 (`.kiro/specs/python-simulator-fault-injector/requirements.md`) is **not approved**. The Supervisor developer's acknowledgement of Requirements 12.5 and 12.6 is **outstanding**. Decisions D15, D18, D19 and the D20 values are team-confirmed. The pending decisions listed in [Pending decisions](#pending-decisions) are not implemented and must not be assumed.
+**Status.** Requirements Revision 6 (`.kiro/specs/python-simulator-fault-injector/requirements.md`) is **not approved**. The Supervisor developer's acknowledgement of Requirements 12.5 and 12.6 is **outstanding**. Decisions D6, D15, D18, D19 and the D20 values are team-confirmed. The pending decisions listed in [Pending decisions](#pending-decisions) are not implemented and must not be assumed.
 
 ## Connection topology (D15, team-confirmed)
 
@@ -93,12 +93,12 @@ These are initial values, tunable after VM measurement.
 
 | Value | Initial value | Simulator side | Supervisor side |
 |---|---|---|---|
-| Control period | 10 ms | `loop.cycle_interval_ms` in the config mapping (no default); `dt = cycle_interval_ms / 1000` | Must know `dt` to check trajectories |
+| Control period | 10 ms | `loop.cycle_interval_ms` in the config mapping (no default); `dt = cycle_interval_ms / 1000` | Sends one fresh approved Command every 10 ms cycle (confirmed); must know `dt` to check trajectories |
 | Telemetry freshness limit | 50 ms | Not used by the Simulator | Supervisor enforces it (Requirement 12.5) |
-| `command_stale_timeout_cycles` | 5 | `velocity.command_stale_timeout_cycles` in the config mapping (no default). A Command read in cycle `k` counts as fresh or no-new-command through cycle `k + 5` | Supervisor accounts for how long a Command stays applied |
-| Trajectory validation horizon | 6 cycles | Not used by the Simulator | Supervisor enforces it (Requirement 12.6) |
+| `command_stale_timeout_cycles` | 5 | `velocity.command_stale_timeout_cycles` in the config mapping (no default). A Command is applied only in the cycle it is read. Without a newer one it is missing at ages 1 to 5 and stale from age 6; either way the arm is held still (D6). This value only classifies missed cycles for logging and counting; it is not a Command lifetime | Not a Supervisor timing value: the Supervisor sends a fresh Command every cycle |
+| Trajectory validation horizon | 6 cycles | Not used by the Simulator | Supervisor-side validation horizon (Requirement 12.6): how far ahead it checks a candidate Command's trajectory. It is **not** a Command lifetime |
 
-The Simulator's `t_ms` is cycle based: it advances by exactly `cycle_interval_ms` per cycle, in fixed-step and in real-time mode alike. How `t_ms` should relate to wall-clock time in real-time mode is not specified. What the velocity is after a Command goes stale is **not decided** (D6, see below).
+The Simulator's `t_ms` is cycle based: it advances by exactly `cycle_interval_ms` per cycle, in fixed-step and in real-time mode alike. How `t_ms` should relate to wall-clock time in real-time mode is not specified. When the approved Command is missing or stale the arm is held still (D6, see [Missing or stale Commands](#missing-or-stale-commands-d6-team-confirmed)).
 
 ## Supervisor contract (Requirement 12, D19 team-confirmed)
 
@@ -106,10 +106,10 @@ These are the Supervisor's responsibilities. **This repository contains no Super
 
 - Validate every Proposal through one validation path, whether it came from the nominal generator, R2, R3 or the external Planner.
 - Validate against the arm's **latest actual position** (`arm_x`, `arm_y`) from the most recent Telemetry, not against any planned position.
-- Check the **whole swept trajectory** of each cycle a Command may stay applied against the keep-out geometry, within the trajectory validation horizon.
+- Check the **whole swept trajectory** of a candidate Command against the keep-out geometry over the 6-cycle trajectory validation horizon. The horizon is how far ahead the Supervisor checks; the Simulator still applies each approved Command for one cycle only.
 - Enforce the **Telemetry freshness** limit using the Supervisor's own monotonic receive clock, not by comparing `t_ms` with its clock. Do not approve movement on absent, stale, repeated or regressing Telemetry.
-- Account for **command staleness**: a Command stays applied by the Simulator until replaced or until it goes stale. Silence on Connection A does not stop the arm immediately.
-- Send only validated Commands on Connection A, plus its own safe-stop Command if needed.
+- Account for **command staleness** by sending **one fresh approved Command every 10 ms cycle** (confirmed). The Simulator applies each approved Command for one cycle only and holds the arm still in every cycle without a fresh one (D6), so silence on Connection A stops the arm in the next cycle.
+- Send only validated Commands on Connection A. To stop the arm, send an approved safe-stop Command, `{"type":"approved_command","vx":0.0,"vy":0.0}` (confirmed); the Simulator applies it as a normal Command.
 
 The detail of 12.5 and 12.6 awaits the Supervisor developer's acknowledgement.
 
@@ -123,7 +123,7 @@ run_from_config(
     *,
     max_cycles=None,         # stop after this many cycles
     duration_s=None,         # stop once this many seconds have passed (checked after each cycle)
-    freshness_policy=None,   # a FreshnessPolicy instance (D6 pending; see below)
+    freshness_policy=None,   # omitted: the D6 hold-still policy (HoldStillPolicy)
     arbiter_factory=None,    # chooses between several generators (D21 pending)
     overrides=None,          # {"connection_a": {...}, "connection_p": {...}} with host, port, role only
     pacer=None,              # a RealTimePacer for real-time mode; omitted means fixed-step
@@ -143,14 +143,36 @@ run_from_config(
 |---|---|
 | Cycle limit, duration reached, or interrupt | `0` |
 | Config error, non-finite outgoing value, or loss of Connection A with `on_disconnect = "exit"` | `1` (the spec requires only "non-zero") |
-| `PolicyPendingError` (D6), `ArbitrationPendingError` (D21), `MultipleCommandsError` (D5) | Not converted: the exception propagates after the connections are closed |
+| `ArbitrationPendingError` (D21), `MultipleCommandsError` (D5), or `PolicyPendingError` from a caller-injected policy | Not converted: the exception propagates after the connections are closed |
 
 ## Integration assumptions and limitations
 
 - **Trusted network, single peer.** Connections A and P are unauthenticated and unencrypted TCP, for a trusted, isolated network only. A Simulator end in the `listen` role accepts exactly one peer per connection and closes any extra peer. On A the Simulator treats any valid `approved_command` from its peer as Supervisor-approved, so the peer of A must be the Supervisor. Binding a listener to a non-loopback address logs a warning.
 - **Connection loss.** Loss of A is handled by its `on_disconnect` policy (`reconnect`, or `exit` which ends the run). Loss of P never ends the run. Nothing is buffered while a link is down: Telemetry and Proposals for those cycles are dropped and counted.
 - **Blocking connect.** A `connect`-role attempt can block a cycle for up to the configured send timeout, which is far longer than a 10 ms control period.
-- **No unattended run yet.** Without a freshness policy, the first cycle that has no fresh Command raises `PolicyPendingError` (D6). The arm starts with no Command, so this is normally the first cycle.
+- **Before the Supervisor connects** the arm is held still, and each such cycle is logged as a missing Command (D6).
+
+## Missing or stale Commands (D6, team-confirmed)
+
+Implemented by `simulator/velocity.py::HoldStillPolicy`, the default in `build_simulation` and `run_from_config`.
+
+- In every cycle without a fresh approved Command the arm is held still: `vx = 0`, `vy = 0`. An old Command is never repeated or reused.
+- The Command is **missing** when its age is at most `command_stale_timeout_cycles` (5, configurable), or when Connection A is down, and **stale** when its age exceeds it.
+- Each such cycle logs one warning on the `simulator.velocity` logger, `approved Command missing: ...` or `approved Command stale: ...`, with the state, age and timeout.
+- A deliberate safe-stop Command (`vx = 0`, `vy = 0`) is a fresh Command, not a missing one: it is applied and not counted.
+
+**Missing-Command event counter.** `VelocitySelector.event_counts` returns a copy of a dictionary keyed by `CommandState`, with one count per logged event:
+
+| Key | Counts cycles in which |
+|---|---|
+| `CommandState.NO_NEW_COMMAND` | no fresh approved Command arrived and the last one is at most `command_stale_timeout_cycles` old (missing) |
+| `CommandState.STALE` | no fresh approved Command arrived and the last one is older than that (stale) |
+| `CommandState.CONNECTION_LOST` | Connection A was down (missing) |
+
+How to read it for integration results:
+
+- When building the run with `build_simulation(config)` and `SimulationDriver.from_simulation(simulation, pacer=...)`, read `simulation.selector.event_counts` after `run()` returns.
+- `run_from_config` returns only the exit status and does not expose the counter. With it, count the `simulator.velocity` warning lines instead; each line is one counted event.
 
 ## Pending decisions
 
@@ -161,7 +183,6 @@ These are unresolved. The Simulator implements none of them and has no defaults 
 | D1 | Port numbers for A and P | Must be supplied in the mapping |
 | D2 | Which side listens on each connection | Must be supplied in the mapping |
 | D5 | Several Commands in one cycle | Raises `MultipleCommandsError` |
-| D6 | Velocity when no fresh Command, stale Command or lost connection (hold or zero) | Raises `PolicyPendingError` unless the caller injects a policy |
 | D7 | Config file format | No file loading; `run_from_config` takes a parsed mapping |
 | D8 | Team velocity limit and how R2 derives from it | R2 takes explicit `vx`, `vy`; no velocity limit in the Simulator |
 | D21 | Priority between generators and overlapping R2/R3 windows | Two or more generators raise `ArbitrationPendingError` unless the caller injects a rule |

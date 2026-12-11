@@ -24,10 +24,12 @@ so every failure listed below returns ``EXIT_FAILURE`` (1):
   ConnectionAExitRequested (4.9.a)          1
   ========================================  ======
 
-The pending-decision exceptions ``PolicyPendingError`` (D6),
-``ArbitrationPendingError`` (D21) and ``MultipleCommandsError`` (D5) are not
-listed in 5.12, so they propagate unchanged. The driver closes both connections
-on every exit path before any exception leaves ``run``.
+The pending-decision exceptions ``ArbitrationPendingError`` (D21) and
+``MultipleCommandsError`` (D5), and ``PolicyPendingError`` if a caller-injected
+freshness policy raises it, are not listed in 5.12, so they propagate
+unchanged. Without an injected policy the D6 hold-still policy applies (see
+``build_simulation``). The driver closes both connections on every exit path
+before any exception leaves ``run``.
 """
 
 from __future__ import annotations

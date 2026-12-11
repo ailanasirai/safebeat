@@ -253,5 +253,157 @@ class BoundaryTests(unittest.TestCase):
         self.assertEqual(selector.select(True).vx, 0.1)
 
 
+class HoldStillPolicyTests(unittest.TestCase):
+    """Decision D6: missing or stale approved Command -> hold still, never reuse an old Command."""
+
+    LOGGER = "simulator.velocity"
+
+    def selector(self, timeout=INITIAL_COMMAND_STALE_TIMEOUT_CYCLES):
+        from simulator.velocity import HoldStillPolicy
+
+        return VelocitySelector(timeout, HoldStillPolicy())
+
+    def test_missing_command_before_any_command_holds_still(self):
+        selector = self.selector()
+        with self.assertLogs(self.LOGGER, level="WARNING") as captured:
+            selected = selector.select(True)
+        self.assertEqual((selected.vx, selected.vy, selected.state), (0.0, 0.0, S.NO_NEW_COMMAND))
+        self.assertEqual(len(captured.output), 1)
+        self.assertIn("approved Command missing: state=no_new_command age=1 timeout=5", captured.output[0])
+
+    def test_missing_command_after_a_fresh_one_holds_still_and_does_not_reuse_it(self):
+        selector = self.selector()
+        selector.submit(cmd(0.5, -0.25))
+        self.assertEqual(selector.select(True).vx, 0.5)
+        for _ in range(3):
+            selected = selector.select(True)
+            self.assertEqual((selected.vx, selected.vy), (0.0, 0.0))
+            self.assertIs(selected.state, S.NO_NEW_COMMAND)
+
+    def test_stale_command_holds_still(self):
+        selector = self.selector()
+        selector.submit(cmd(1.0, 1.0))
+        selector.select(True)
+        for _ in range(5):
+            selector.select(True)  # ages 1..5: missing
+        with self.assertLogs(self.LOGGER, level="WARNING") as captured:
+            selected = selector.select(True)  # age 6 > 5: stale
+        self.assertEqual((selected.vx, selected.vy, selected.state), (0.0, 0.0, S.STALE))
+        self.assertIn("approved Command stale: state=stale age=6 timeout=5", captured.output[0])
+
+    def test_connection_lost_holds_still(self):
+        selector = self.selector()
+        selector.submit(cmd(1.0, 0.0))
+        selector.select(True)
+        selected = selector.select(False)
+        self.assertEqual((selected.vx, selected.vy, selected.state), (0.0, 0.0, S.CONNECTION_LOST))
+
+    def test_previous_command_is_never_reused_in_any_non_fresh_state(self):
+        selector = self.selector(timeout=2)
+        selector.submit(cmd(3.0, -4.0))
+        selector.select(True)
+        states = []
+        for connected in (True, True, True, False, False, True, True):
+            selected = selector.select(connected)
+            states.append(selected.state)
+            self.assertEqual((selected.vx, selected.vy), (0.0, 0.0))
+        self.assertEqual(set(states), {S.NO_NEW_COMMAND, S.STALE, S.CONNECTION_LOST})
+        self.assertEqual(selector.last_command, cmd(3.0, -4.0))  # kept for inspection, never applied again
+
+    def test_policy_ignores_last_command_entirely(self):
+        from simulator.velocity import HoldStillPolicy
+
+        policy = HoldStillPolicy()
+        for state in (S.NO_NEW_COMMAND, S.STALE, S.CONNECTION_LOST):
+            self.assertEqual(policy.velocity(state, cmd(9.0, 9.0)), Velocity(0.0, 0.0))
+
+    def test_new_fresh_command_is_applied_after_holding_still(self):
+        selector = self.selector(timeout=1)
+        selector.submit(cmd(1.0, 0.0))
+        selector.select(True)
+        for _ in range(4):
+            selector.select(True)
+        selector.submit(cmd(-2.0, 0.5))
+        selected = selector.select(True)
+        self.assertEqual((selected.vx, selected.vy, selected.state), (-2.0, 0.5, S.FRESH))
+
+    def test_timeout_boundary_follows_the_configured_value(self):
+        for timeout in (0, 1, 5, 9):
+            with self.subTest(timeout=timeout):
+                selector = self.selector(timeout=timeout)
+                selector.submit(cmd(1.0, 0.0))
+                selector.select(True)
+                states = [selector.select(True).state for _ in range(timeout + 2)]
+                self.assertEqual(states, [S.NO_NEW_COMMAND] * timeout + [S.STALE] * 2)
+
+    def test_default_timeout_boundary_is_age_five_versus_six(self):
+        selector = self.selector()
+        selector.submit(cmd(1.0, 0.0))
+        selector.select(True)
+        ages_and_states = []
+        for _ in range(6):
+            selected = selector.select(True)
+            ages_and_states.append((selector.command_age, selected.state))
+        self.assertEqual(ages_and_states[4], (5, S.NO_NEW_COMMAND))
+        self.assertEqual(ages_and_states[5], (6, S.STALE))
+
+    def test_one_log_event_and_one_count_per_occurrence(self):
+        selector = self.selector(timeout=2)
+        selector.submit(cmd(1.0, 0.0))
+        with self.assertLogs(self.LOGGER, level="WARNING") as captured:
+            selector.select(True)  # fresh: no event
+            selector.select(True)  # age 1 missing
+            selector.select(True)  # age 2 missing
+            selector.select(True)  # age 3 stale
+            selector.select(False)  # connection lost (missing)
+            selector.submit(cmd(0.5, 0.0))
+            selector.select(True)  # fresh: no event
+            selector.select(True)  # age 1 missing
+        self.assertEqual(len(captured.output), 5)
+        self.assertEqual(sum("approved Command missing" in m for m in captured.output), 4)
+        self.assertEqual(sum("approved Command stale" in m for m in captured.output), 1)
+        self.assertEqual(
+            selector.event_counts,
+            {S.NO_NEW_COMMAND: 3, S.STALE: 1, S.CONNECTION_LOST: 1},
+        )
+
+    def test_fresh_commands_log_nothing(self):
+        selector = self.selector()
+        with self.assertNoLogs(self.LOGGER, level="WARNING"):
+            for value in (0.1, 0.2, 0.0):
+                selector.submit(cmd(value, 0.0))
+                selector.select(True)
+        self.assertEqual(sum(selector.event_counts.values()), 0)
+
+    def test_event_counts_cannot_be_changed_from_outside(self):
+        selector = self.selector()
+        selector.select(True)
+        counts = selector.event_counts
+        counts[S.STALE] = 99
+        self.assertEqual(selector.event_counts[S.STALE], 0)
+
+    def test_held_arm_stays_still_in_the_loop_until_a_fresh_command(self):
+        from simulator.arm import ArmModel, Position
+        from simulator.loop import LoopConfig, SimulationLoop
+        from simulator.vitals import ScriptedVitals, VitalsGenerator
+        from tests.doubles import InMemoryConnectionA
+
+        line = p.encode_approved_command(1.0, 0.0)
+        a = InMemoryConnectionA(receive_script=[[line], [], [], [], [], [], [], [], [line]])
+        arm = ArmModel(0.0, 0.0)
+        loop = SimulationLoop(LoopConfig(10), a, arm, self.selector(), VitalsGenerator(ScriptedVitals([(70, 98)] * 20)))
+        xs = []
+        for _ in range(10):
+            loop.run_cycle()
+            xs.append(round(arm.position.x, 9))
+        # moves once (1.0 * 0.01), holds still for 7 cycles, moves once more, then holds again
+        self.assertEqual(xs, [0.01] * 8 + [0.02, 0.02])
+        # cycles 1-7 after the first Command: ages 1-5 missing, 6-7 stale; cycle 9: age 1 missing
+        self.assertEqual(loop._selector.event_counts[S.NO_NEW_COMMAND], 6)
+        self.assertEqual(loop._selector.event_counts[S.STALE], 2)
+        self.assertEqual(arm.velocity, (0.0, 0.0))
+        self.assertNotEqual(arm.position, Position(0.0, 0.0))
+
+
 if __name__ == "__main__":
     unittest.main()

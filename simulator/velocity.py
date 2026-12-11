@@ -15,11 +15,17 @@ Confirmed and implemented here:
   * States are classified from the command age: FRESH, NO_NEW_COMMAND
     (age <= timeout), STALE (age > timeout) and CONNECTION_LOST.
 
-NOT decided, therefore NOT implemented here (decision D6 is only partly
-confirmed): which velocity the arm takes in the NO_NEW_COMMAND, STALE and
-CONNECTION_LOST states (hold or zero). That choice is isolated behind
-``FreshnessPolicy``. The default policy refuses to guess and raises
-``PolicyPendingError``.
+Decision D6 (team-confirmed): when the approved Command is missing or stale,
+the arm is held still (vx = 0, vy = 0), and an old Command is never repeated or
+reused. ``HoldStillPolicy`` implements this. Every cycle without a fresh
+Command is a NO_NEW_COMMAND, STALE or CONNECTION_LOST event: the selector logs
+one record per event (logger ``simulator.velocity``) and counts it in
+``event_counts``, whatever the policy. ``simulator.driver.build_simulation``
+uses ``HoldStillPolicy`` unless the caller injects another policy.
+
+``VelocitySelector`` itself still takes the policy as a parameter. Constructed
+without one, it uses ``UnresolvedFreshnessPolicy``, which raises
+``PolicyPendingError``; that is kept for direct, low-level use and tests.
 
 Pending decision D5 (several Commands in one cycle): ``submit`` raises
 ``MultipleCommandsError`` if a second Command arrives before ``select``, so the
@@ -28,13 +34,16 @@ caller must resolve D5 explicitly instead of getting an unreviewed behaviour.
 
 from __future__ import annotations
 
+import logging
 import math
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 
 from .protocol import ApprovedCommand, ClassifiedLine, LineKind
+
+log = logging.getLogger("simulator.velocity")
 
 # The team's confirmed initial value (decision D20). Callers pass the value to
 # VelocitySelector from Config. The selector has no default.
@@ -69,19 +78,31 @@ class Velocity:
 
 
 class FreshnessPolicy(ABC):
-    """Chooses the velocity for cycles without a fresh Command (pending D6)."""
+    """Chooses the velocity for cycles without a fresh Command (D6: see HoldStillPolicy)."""
 
     @abstractmethod
     def velocity(self, state: CommandState, last_command: ApprovedCommand) -> Velocity:
         """Return the velocity for NO_NEW_COMMAND, STALE or CONNECTION_LOST."""
 
 
+class HoldStillPolicy(FreshnessPolicy):
+    """Decision D6: hold the arm still whenever the approved Command is missing or stale.
+
+    Returns zero velocity for every non-fresh state and never reads
+    ``last_command``, so an old Command is never repeated or reused.
+    """
+
+    def velocity(self, state: CommandState, last_command: ApprovedCommand) -> Velocity:
+        return Velocity(0.0, 0.0)
+
+
 class UnresolvedFreshnessPolicy(FreshnessPolicy):
-    """Default policy. Refuses to choose a behaviour that is still pending."""
+    """Refuses to choose a velocity. The selector's low-level default (see module docstring)."""
 
     def velocity(self, state: CommandState, last_command: ApprovedCommand) -> Velocity:
         raise PolicyPendingError(
-            f"no freshness policy is configured for state {state.value!r} (decision D6 is pending)"
+            f"no freshness policy is configured for state {state.value!r} "
+            "(UnresolvedFreshnessPolicy refuses to choose; inject a policy such as HoldStillPolicy)"
         )
 
 
@@ -125,6 +146,16 @@ class VelocitySelector:
         self._age = 0
         self._pending: Optional[ApprovedCommand] = None
         self._state: Optional[CommandState] = None
+        self._events: Dict[CommandState, int] = {
+            CommandState.NO_NEW_COMMAND: 0,
+            CommandState.STALE: 0,
+            CommandState.CONNECTION_LOST: 0,
+        }
+
+    @property
+    def event_counts(self) -> Dict[CommandState, int]:
+        """Cycles without a fresh Command so far, by state. One count per logged event."""
+        return dict(self._events)
 
     @property
     def state(self) -> Optional[CommandState]:
@@ -184,4 +215,14 @@ class VelocitySelector:
         if not isinstance(chosen, Velocity):
             raise TypeError("a FreshnessPolicy must return a Velocity")
         vx, vy = _finite_pair(chosen.vx, chosen.vy, "FreshnessPolicy velocity")
+        self._events[state] += 1
+        log.warning(
+            "approved Command %s: state=%s age=%d timeout=%d velocity=(%s, %s)",
+            "stale" if state is CommandState.STALE else "missing",
+            state.value,
+            self._age,
+            self._timeout,
+            vx,
+            vy,
+        )
         return SelectedVelocity(vx, vy, state, _issuer=_ISSUER)

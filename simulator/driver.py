@@ -8,19 +8,21 @@ behaviour lives in the existing modules.
 Stopping (requirement 5.11): a cycle limit, an explicit stop condition, or an
 interrupt (KeyboardInterrupt). All three close both connections and return a
 ``RunResult``. Any other exception, including the pending-decision exceptions
-(``MultipleCommandsError`` for D5, ``PolicyPendingError`` for D6,
-``ArbitrationPendingError`` for D21) and ``ConnectionAExitRequested``,
-propagates unchanged after both connections are closed. Mapping them to exit
-statuses belongs to a future entry point.
+(``MultipleCommandsError`` for D5, ``ArbitrationPendingError`` for D21, and
+``PolicyPendingError`` if the caller injects a policy that raises it) and
+``ConnectionAExitRequested``, propagates unchanged after both connections are
+closed. Mapping them to exit statuses belongs to a future entry point.
 
 Pacing: fixed-step by default (no waiting, ``t_ms`` is cycle based). Real-time
 mode is the injected ``RealTimePacer``, which sleeps to hold the configured
 interval (5.4). How real-time ``t_ms`` should behave is pending under D20, and
 the loop's ``t_ms`` stays cycle based in both modes.
 
-Not resolved here: D6 and D21 policies are injected by the caller. Without them
-the loop raises when it first needs them. The D25 nominal startup checks are
-not implemented.
+D6 (team-confirmed): unless the caller injects another freshness policy,
+``build_simulation`` uses ``HoldStillPolicy``, which holds the arm still when
+the approved Command is missing or stale. Not resolved here: the D21 priority
+rule is injected by the caller, and without it the loop raises when it first
+needs one. The D25 nominal startup checks are not implemented.
 """
 
 from __future__ import annotations
@@ -40,7 +42,7 @@ from .loop import (
 )
 from .proposals import NominalGenerator, ProposalEmitter, R2Generator, R3Generator, SequenceCounter
 from .transport import TcpConnectionA, TcpConnectionP
-from .velocity import FreshnessPolicy, VelocitySelector
+from .velocity import FreshnessPolicy, HoldStillPolicy, VelocitySelector
 from .vitals import R4Fault, ScriptedVitals, SeededVitals, VitalsGenerator
 
 ArbiterFactory = Callable[[Mapping[str, ProposalEmitter]], ProposalArbiter]
@@ -103,8 +105,8 @@ def build_simulation(
 ) -> Simulation:
     """Wire the components. Opens no socket.
 
-    ``freshness_policy`` (D6) may be omitted: the selector then raises
-    ``PolicyPendingError`` on the first cycle without a fresh Command.
+    ``freshness_policy`` defaults to ``HoldStillPolicy`` (decision D6): zero
+    velocity whenever the approved Command is missing or stale.
     ``arbiter_factory`` (D21) is only consulted when two or more generators are
     configured. Without it they get ``PendingPriorityArbiter``, which raises
     ``ArbitrationPendingError`` on the first cycle.
@@ -120,7 +122,8 @@ def build_simulation(
         targets=config.arm.targets or None,
         arrival_tolerance=config.arm.arrival_tolerance if config.arm.targets else None,
     )
-    selector = VelocitySelector(config.command_stale_timeout_cycles, freshness_policy)
+    policy = freshness_policy if freshness_policy is not None else HoldStillPolicy()
+    selector = VelocitySelector(config.command_stale_timeout_cycles, policy)
     if config.vitals.script is not None:
         source = ScriptedVitals(config.vitals.script)
     else:

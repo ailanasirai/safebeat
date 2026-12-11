@@ -111,13 +111,69 @@ class IntegrationNoteTests(unittest.TestCase):
 
     def test_pending_decisions_are_listed(self):
         pending = section(self.note, "Pending decisions")
-        for decision in ("D1", "D2", "D5", "D6", "D7", "D8", "D21", "D25"):
+        for decision in ("D1", "D2", "D5", "D7", "D8", "D21", "D25"):
             self.assertRegex(pending, rf"(?m)^\| {decision} \|", msg=decision)
+        self.assertNotRegex(pending, r"(?m)^\| D6 \|")  # D6 is team-confirmed and documented separately
         self.assertIn("not approved", self.note)
         self.assertIn("acknowledgement of Requirements 12.5 and 12.6 is **outstanding**", self.note)
 
+    def test_d6_hold_still_policy_is_documented(self):
+        d6 = section(self.note, "Missing or stale Commands")
+        self.assertIn("`simulator/velocity.py::HoldStillPolicy`", d6)
+        self.assertIn("`vx = 0`, `vy = 0`", d6)
+        self.assertIn("never repeated or reused", d6)
+        self.assertIn("`command_stale_timeout_cycles` (5, configurable)", d6)
+        self.assertIn("`simulator.velocity` logger", d6)
+        self.assertIn("`VelocitySelector.event_counts`", d6)
+        contract = section(self.note, "Supervisor contract")
+        self.assertIn("applies each approved Command for one cycle only", contract)
+        self.assertNotIn("stays applied", self.note)
+
+    def test_six_cycle_horizon_is_never_described_as_a_command_lifetime(self):
+        for wording in ("stay applied", "stays applied", "may stay", "remain applied", "remains applied", "active period"):
+            self.assertNotIn(wording, self.note)
+        # Every mention of a Command lifetime is a denial.
+        for match in re.finditer(r"Command lifetime", self.note):
+            preceding = self.note[max(0, match.start() - 40) : match.start()]
+            self.assertRegex(preceding, r"(not|\*\*not\*\*) a $", msg=preceding)
+        timing = section(self.note, "Timing values")
+        self.assertRegex(timing, r"\| Trajectory validation horizon \| 6 cycles \|[^\n]*Supervisor-side validation horizon")
+        self.assertRegex(timing, r"\| Trajectory validation horizon \| 6 cycles \|[^\n]*\*\*not\*\* a Command lifetime")
+        self.assertRegex(timing, r"\| `command_stale_timeout_cycles` \| 5 \|[^\n]*not a Command lifetime")
+
+    def test_one_fresh_command_per_cycle_and_safe_stop_are_documented(self):
+        contract = section(self.note, "Supervisor contract")
+        self.assertIn("one fresh approved Command every 10 ms cycle", contract)
+        self.assertIn("over the 6-cycle trajectory validation horizon", contract)
+        self.assertIn("applies each approved Command for one cycle only", contract)
+        safe_stop = p.encode_approved_command(0.0, 0.0).decode("utf-8").rstrip("\n")
+        self.assertIn(safe_stop, contract)
+        timing = section(self.note, "Timing values")
+        self.assertRegex(timing, r"\| Control period \| 10 ms \|[^\n]*one fresh approved Command every 10 ms cycle")
+        d6 = section(self.note, "Missing or stale Commands")
+        self.assertIn("safe-stop Command (`vx = 0`, `vy = 0`) is a fresh Command, not a missing one", d6)
+
+    def test_missing_command_counter_is_documented_with_its_access_path(self):
+        d6 = section(self.note, "Missing or stale Commands")
+        self.assertIn("**Missing-Command event counter.**", d6)
+        for key in ("CommandState.NO_NEW_COMMAND", "CommandState.STALE", "CommandState.CONNECTION_LOST"):
+            self.assertIn(f"| `{key}` |", d6)
+        self.assertIn("`simulation.selector.event_counts`", d6)
+        self.assertIn("`run_from_config` returns only the exit status and does not expose the counter", d6)
+
+    def test_documented_counter_access_matches_the_code(self):
+        from simulator.config import load_config
+        from simulator.driver import build_simulation
+        from simulator.velocity import CommandState
+        from tests.test_config import external_config
+
+        simulation = build_simulation(load_config(external_config()))
+        counts = simulation.selector.event_counts
+        self.assertEqual(set(counts), {CommandState.NO_NEW_COMMAND, CommandState.STALE, CommandState.CONNECTION_LOST})
+        self.assertIs(type(inspect.signature(run_from_config).return_annotation), str)  # "int": status only
+        self.assertEqual(inspect.signature(run_from_config).return_annotation, "int")
+
     def test_unresolved_policies_are_not_presented_as_implemented(self):
-        self.assertIn("Raises `PolicyPendingError` unless the caller injects a policy", self.note)
         self.assertIn("Raises `MultipleCommandsError`", self.note)
         self.assertIn("raise `ArbitrationPendingError` unless the caller injects a rule", self.note)
         self.assertNotRegex(self.note, r"(?i)stale (command|commands) (are|is) (held|zeroed)")

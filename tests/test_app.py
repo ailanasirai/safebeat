@@ -16,7 +16,14 @@ from simulator.app import EXIT_FAILURE, EXIT_OK, apply_overrides, run_from_confi
 from simulator.config import ConfigError
 from simulator.loop import ArbitrationPendingError
 from simulator.transport import Role
-from simulator.velocity import FreshnessPolicy, MultipleCommandsError, PolicyPendingError, Velocity
+from simulator.velocity import (
+    FreshnessPolicy,
+    HoldStillPolicy,
+    MultipleCommandsError,
+    PolicyPendingError,
+    UnresolvedFreshnessPolicy,
+    Velocity,
+)
 from tests.test_config import base_config, external_config, r2_section
 
 LOCAL = "127.0.0.1"
@@ -218,10 +225,17 @@ class FailureStatusTests(unittest.TestCase):
 
 
 class PendingDecisionPropagationTests(unittest.TestCase):
-    def test_d6_policy_pending_error_propagates_and_closes(self):
+    def test_d6_policy_pending_error_from_an_injected_policy_propagates_and_closes(self):
         capture = Capture(self)
         with self.assertRaises(PolicyPendingError):
-            run_from_config(base_config(), max_cycles=3)  # no freshness policy injected
+            run_from_config(base_config(), max_cycles=3, freshness_policy=UnresolvedFreshnessPolicy())
+        capture.assert_closed(self)
+
+    def test_d6_default_policy_lets_a_run_without_commands_finish(self):
+        capture = Capture(self)
+        self.assertEqual(run_from_config(external_config(), max_cycles=4), EXIT_OK)  # no policy injected
+        self.assertIsInstance(capture.sim.selector._policy, HoldStillPolicy)
+        self.assertEqual(capture.sim.arm.position.x, 0.0)
         capture.assert_closed(self)
 
     def test_d21_arbitration_pending_error_propagates_and_closes(self):
@@ -252,7 +266,7 @@ class PendingDecisionPropagationTests(unittest.TestCase):
 
     def test_pending_errors_are_not_converted_to_an_exit_status(self):
         with self.assertRaises(PolicyPendingError):
-            run_from_config(external_config(), max_cycles=1)
+            run_from_config(external_config(), max_cycles=1, freshness_policy=UnresolvedFreshnessPolicy())
 
 
 # ------------------------------------------------------------ overrides
