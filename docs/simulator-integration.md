@@ -4,7 +4,7 @@ This note is for the team members integrating the QNX Safety Supervisor, the AI 
 
 > Placeholder values, not team-approved, not clinical or safety limits. This is a hackathon simulation. It makes no clinical safety claim and is not certified for any medical or safety use.
 
-**Status.** Requirements Revision 6 (`.kiro/specs/python-simulator-fault-injector/requirements.md`) is **not approved**. The Supervisor developer's acknowledgement of Requirements 12.5 and 12.6 is **outstanding**. Decisions D6, D15, D18, D19 and the D20 values are team-confirmed. The pending decisions listed in [Pending decisions](#pending-decisions) are not implemented and must not be assumed.
+**Status.** Requirements Revision 6 (`.kiro/specs/python-simulator-fault-injector/requirements.md`) is **not approved**. The Supervisor developer's acknowledgement of Requirements 12.5 and 12.6 is **outstanding**. Decisions D1, D2, D6, D15, D18, D19 and the D20 values are team-confirmed. The pending decisions listed in [Pending decisions](#pending-decisions) are not implemented and must not be assumed.
 
 ## Connection topology (D15, team-confirmed)
 
@@ -18,6 +18,17 @@ This note is for the team members integrating the QNX Safety Supervisor, the AI 
 - A **Proposal** is unvalidated. It is never an actuator Command, and the Simulator never applies one to the arm.
 - An **approved Command** is an `approved_command` line received on Connection A. Only a valid one moves the arm (`x += vx * dt`, `y += vy * dt`). The Simulator does not clamp or check it: safety enforcement belongs to the Supervisor.
 - The Simulator sends only `telemetry` on A and only `proposal` on P. It never sends `approved_command`.
+
+## Network configuration (D1, D2, team-confirmed)
+
+| Connection | Simulator role | Simulator bind address | Port |
+|---|---|---|---|
+| A (arm link) | `listen` | `0.0.0.0` | 5000 |
+| P (proposal link) | `listen` | `0.0.0.0` | 5001 |
+
+- The Simulator listens on both connections; the QNX Supervisor connects to the Simulator.
+- These values go in the config mapping as `connection_a` and `connection_p` (`role`, `host`, `port`), and both ports stay configurable there or through the `overrides` argument of `run_from_config`. The code has no built-in default for any of them.
+- Listening on `0.0.0.0` accepts connections on every network interface, and the Simulator logs a warning at startup because it is not a loopback address (see [Integration assumptions and limitations](#integration-assumptions-and-limitations)).
 
 ## Message protocol (version 1)
 
@@ -180,8 +191,6 @@ These are unresolved. The Simulator implements none of them and has no defaults 
 
 | ID | Pending decision | Current Simulator behaviour |
 |---|---|---|
-| D1 | Port numbers for A and P | Must be supplied in the mapping |
-| D2 | Which side listens on each connection | Must be supplied in the mapping |
 | D5 | Several Commands in one cycle | Raises `MultipleCommandsError` |
 | D7 | Config file format | No file loading; `run_from_config` takes a parsed mapping |
 | D8 | Team velocity limit and how R2 derives from it | R2 takes explicit `vx`, `vy`; no velocity limit in the Simulator |
