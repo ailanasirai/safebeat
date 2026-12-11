@@ -128,22 +128,28 @@ def build_simulation(
         source = ScriptedVitals(config.vitals.script)
     else:
         source = SeededVitals(config.vitals.band, config.vitals.seed)
-    vitals = VitalsGenerator(source, R4Fault(config.r4) if config.r4 is not None else None)
+    r4 = R4Fault(config.r4) if config.r4 is not None else None
+    vitals = VitalsGenerator(source, r4)
     connection_a = TcpConnectionA(config.connection_a)
 
     connection_p: Optional[TcpConnectionP] = None
     counter: Optional[SequenceCounter] = None
     emitters: Dict[str, ProposalEmitter] = {}
     arbiter: Optional[ProposalArbiter] = None
+    fault_sources = []  # R2, R3, R4 instances whose lifecycle events the loop logs (6.5, 8.13)
     if config.proposal_source == "stand_in":
         connection_p = TcpConnectionP(config.connection_p)
         counter = SequenceCounter()
         if config.nominal is not None:
             emitters["nominal"] = ProposalEmitter(NominalGenerator(config.nominal), counter)
         if config.r2 is not None:
-            emitters["r2"] = ProposalEmitter(R2Generator(config.r2), counter)
+            r2 = R2Generator(config.r2)
+            fault_sources.append(r2)
+            emitters["r2"] = ProposalEmitter(r2, counter)
         if config.r3 is not None:
-            emitters["r3"] = ProposalEmitter(R3Generator(config.r3), counter)
+            r3 = R3Generator(config.r3)
+            fault_sources.append(r3)
+            emitters["r3"] = ProposalEmitter(r3, counter)
         if len(emitters) == 1:
             arbiter = SingleSourceArbiter(next(iter(emitters.values())))
         elif arbiter_factory is not None:
@@ -155,7 +161,18 @@ def build_simulation(
     elif arbiter_factory is not None:
         raise ValueError("arbiter_factory is only valid with proposal_source stand_in")
 
-    loop = SimulationLoop(config.loop, connection_a, arm, selector, vitals, connection_p=connection_p, arbiter=arbiter)
+    if r4 is not None:
+        fault_sources.append(r4)
+    loop = SimulationLoop(
+        config.loop,
+        connection_a,
+        arm,
+        selector,
+        vitals,
+        connection_p=connection_p,
+        arbiter=arbiter,
+        fault_sources=fault_sources,
+    )
     return Simulation(config, loop, connection_a, connection_p, arm, selector, counter, emitters)
 
 

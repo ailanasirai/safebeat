@@ -31,6 +31,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Mapping, Optional, Sequence, Tuple
 
+from .fault_events import FaultEventRecorder
 from .geometry import KeepOutObserver, KeepOutRect
 from .protocol import Proposal
 
@@ -281,12 +282,15 @@ class R2Config:
         return (self.start_cycle, self.start_cycle + self.duration_cycles)
 
 
-class R2Generator(ProposalGenerator):
+class R2Generator(FaultEventRecorder, ProposalGenerator):
+    FAULT_ID = "R2"
+
     def __init__(self, config: R2Config) -> None:
         super().__init__()
         if not isinstance(config, R2Config):
             raise ValueError("config must be an R2Config")
         self._cfg = config
+        self._init_fault_events()
 
     @property
     def window(self) -> Tuple[int, int]:
@@ -296,7 +300,10 @@ class R2Generator(ProposalGenerator):
         self._check_cycle(cycle)
         first, end = self._cfg.window
         if first <= cycle < end:
+            self._record_active(cycle)
             return ProposalVelocity(self._cfg.vx, self._cfg.vy)
+        if cycle >= end:
+            self._record_inactive(cycle)
         return None
 
 
@@ -344,7 +351,7 @@ class R3Config:
         return (self.start_cycle, self.start_cycle + self.max_duration_cycles)
 
 
-class R3Generator(ProposalGenerator):
+class R3Generator(FaultEventRecorder, ProposalGenerator):
     """Open-loop path toward and through the configured waypoints.
 
     Each cycle: pass every waypoint already within ``max(tolerance, 1e-9)`` with
@@ -356,7 +363,13 @@ class R3Generator(ProposalGenerator):
     The planned position is internal state. It is not the arm's actual position
     and nothing here reads the arm. Keep-out entry is observed along each whole
     planned segment and never changes a Proposal.
+
+    Lifecycle events (6.5, 8.13): ``started`` on the first Proposal, ``ended``
+    in the cycle it finds nothing left to propose, or ``empty_path`` instead of
+    both when every waypoint is already within tolerance when it is first due.
     """
+
+    FAULT_ID = "R3"
 
     def __init__(self, config: R3Config) -> None:
         super().__init__()
@@ -367,6 +380,7 @@ class R3Generator(ProposalGenerator):
         self._index = 0
         self._finished = False
         self._observer = KeepOutObserver(config.keep_out)
+        self._init_fault_events()
 
     @property
     def window(self) -> Tuple[int, int]:
@@ -399,6 +413,7 @@ class R3Generator(ProposalGenerator):
             return None
         if cycle - cfg.start_cycle >= cfg.max_duration_cycles:
             self._finished = True
+            self._record_inactive(cycle)
             return None
 
         reached = max(cfg.arrival_tolerance, _EPSILON)
@@ -412,8 +427,11 @@ class R3Generator(ProposalGenerator):
             break
         else:
             self._finished = True
+            self._record_empty_path(cycle)  # no-op once R3 has started
+            self._record_inactive(cycle)  # no-op if R3 never started
             return None
 
+        self._record_active(cycle)
         magnitude = min(cfg.speed, distance / cfg.dt)
         velocity = ProposalVelocity(dx / distance * magnitude, dy / distance * magnitude)
         before = self._planned
