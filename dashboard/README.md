@@ -60,6 +60,24 @@ Results and screenshots go to `docs/screenshots/`.
 - **No inferred state:** the dashboard never invents a supervisor state, including SAFE STOP. It only observes.
 - **Frame ordering:** frames are ordered per `sessionId`. A duplicate, older or time-regressing frame is rejected and counted separately from malformed frames, so it never replaces a newer state. A new session id starts a new window. Reset retires the session. See `src/domain/ordering.ts`.
 
+## Recorded QNX replay mode
+Select **Recorded QNX replay** at the top of the page, or open `/#replay`. It replays the two recorded runs in the repository's `results/` folder, the single source of truth (no copies):
+
+- `results/safebeat_naive.csv` (naive controller)
+- `results/safebeat_safe.csv` (SafeBeat)
+
+Columns: `cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent`.
+
+- **Loading:** Vite bundles both files as raw text, so they work in `npm run dev` and in the production build. The dev server is allowed to read `../results` only (`vite.config.ts`).
+- **Validation:** each file is checked for required columns, numeric values, `in_keepout` 0/1, verdict 0/1/2, increasing cycle and non-decreasing `t_ms`. A load or parse failure is shown as an error; there is no fallback to mock data.
+- **Display:** both arms are drawn on the same scale against the rectangular keep-out zone (x 0.30–0.50, y 0.20–0.40), with the path so far. Per run, the view shows the current cycle, the recorded verdict (0 = OK, 1 = Speed clamped, 2 = Stopped before the keep-out zone), arm x/y, the original `t_ms`, the keep-out count so far and the final totals for the whole recording.
+- **Counts:** keep-out counts come from the recorded `in_keepout` column, never from geometry. Every reached row is counted, including when several rows pass in one screen update. Seeking and Restart recompute them.
+- **Playback:** Play, Pause, Restart, a timeline scrubber and speed 0.25× to 4×. Each run starts at its own first timestamp (elapsed 0) and plays at its recorded pace, including the irregular 20 ms and 50 ms gaps. Playback stops at the end and does not loop.
+- **Honest labelling:** a banner reads **RECORDED QNX VM REPLAY — NOT LIVE DATA** and "One recorded run per controller on VMware. Results are indicative." Latency, vitals, AI response time, heartbeat and full supervisor state are not in the CSVs; they are listed as not recorded and never filled with mock values.
+- **No commands:** fault and recovery controls are not shown, the mock adapter is not running, and playback never sends commands.
+
+Smoke test (needs Chrome): `node scripts/replay-smoke.mjs http://localhost:5173/ replay.png`.
+
 ## Telemetry and command lifecycle (D02, provisional)
 - **Authorization:** an adapter reports `connecting`, `connected`, `session` and `disconnected` lifecycle events with an increasing `connectionId`. Only a `session` event authorizes a producer session. A frame never authorizes itself, whatever session id it carries.
 - **Connection phases (D03):** each connection id goes CONNECTING, OPEN, CLOSED, in that order only. CLOSED is terminal, so a delayed callback for a closed connection is ignored; a reconnection uses a higher id. Ignored lifecycle events have no effect except a diagnostic counter, and they never settle a command. Adapters attribute every callback to the connection that started it (`ConnectionScope`).

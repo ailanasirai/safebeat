@@ -8,7 +8,9 @@ export default defineConfig({
   resolve: {
     alias: { '@': fileURLToPath(new URL('./src', import.meta.url)) },
   },
-  server: { port: 5173, strictPort: false },
+  // The dev server may read the dashboard itself and the repository results/ folder
+  // (recorded QNX runs for replay mode), nothing else outside dashboard/.
+  server: { port: 5173, strictPort: false, fs: { allow: ['.', '../results'] } },
   // Single local bundle (Recharts is most of it, about 206 kB gzip). Offline demo, no code splitting needed yet.
   build: { chunkSizeWarningLimit: 800 },
   test: {

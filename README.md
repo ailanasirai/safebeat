@@ -89,7 +89,12 @@ npm run build     # production build into dashboard/dist
 npm run preview   # serve the production build
 ```
 
-The dashboard shows a persistent **MOCK TELEMETRY** banner. All of its values are scripted illustrations from a seeded mock, not QNX results. Configuration, the demo sequence and the browser checks are described in [dashboard/README.md](dashboard/README.md).
+The dashboard has two modes, chosen with the buttons at the top of the page:
+
+- **Mock demo (simulated)**, the default: a persistent **MOCK TELEMETRY** banner. All values are scripted illustrations from a seeded mock, not QNX results.
+- **Recorded QNX replay** (or open `http://localhost:5173/#replay`): replays `results/safebeat_naive.csv` and `results/safebeat_safe.csv` side by side. It shows the recorded arm position against the rectangular keep-out zone (x 0.30–0.50, y 0.20–0.40), the recorded verdict per cycle and the in-keep-out count, all read from the CSV files. It is labelled **RECORDED QNX VM REPLAY — NOT LIVE DATA**: one recorded run per controller on VMware, so results are indicative. Latency, vitals, AI timing and full supervisor state are not in the CSVs and are not shown.
+
+Configuration, the demo sequence and the browser checks are described in [dashboard/README.md](dashboard/README.md).
 
 ### Running the simulator
 
@@ -146,7 +151,7 @@ The dashboard can already replay S1 to S4 with **mock** data for presentation (`
 |---|---|---|---|
 | *to be added* | — | — | — |
 
-No results are reported in this README yet. Dashboard figures and screenshots are mock data and must not be read as measurements.
+No results are reported in this README yet. Mock-mode dashboard figures and screenshots are mock data and must not be read as measurements. The dashboard's replay mode displays the recorded CSV files in `results/` without changing them.
 
 ### Limitations
 
