@@ -1,4 +1,3 @@
-
 /* SafeBeat supervisor: validates a proposed arm command against the safety
  * contract and returns one approved command per batch of telemetry.
  * Usage: supervisor_main [safe|naive] [max_cycles]
@@ -7,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <time.h>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -27,6 +27,14 @@
 #define PROP_VY  0.0
 
 enum { V_OK = 0, V_CLAMPED = 1, V_STOP_KEEPOUT = 2 };
+
+static long long now_us(void)
+{
+    struct timespec ts;
+
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (long long)ts.tv_sec * 1000000LL + ts.tv_nsec / 1000;
+}
 
 static int in_keepout(double x, double y)
 {
@@ -80,6 +88,7 @@ int main(int argc, char **argv)
     char buf[4096];
     int len = 0;
     int cycles = 0, unsafe_cycles = 0, stop_cycles = 0, skipped_lines = 0;
+    long long prev_recv = 0, sum_decision = 0, max_decision = 0, max_period = 0;
 
     if (argc > 1 && strcmp(argv[1], "naive") == 0) {
         safe = 0;
@@ -105,10 +114,11 @@ int main(int argc, char **argv)
         perror("fopen");
         return 1;
     }
-    fprintf(csv, "cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent\n");
+    fprintf(csv, "cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent,decision_us,period_us\n");
 
     while (cycles < max_cycles) {
         ssize_t n = recv(fd, buf + len, sizeof(buf) - 1 - len, 0);
+        long long t_recv = now_us();
         char *start = buf;
         char *nl;
         double ax = 0.0, ay = 0.0, t_ms = 0.0;
@@ -147,6 +157,7 @@ int main(int argc, char **argv)
             int ko;
             char out[128];
             int m;
+            long long decision_us, period_us;
 
             if (safe) {
                 verdict = check(ax, ay, &vx, &vy);
@@ -163,8 +174,20 @@ int main(int argc, char **argv)
             if (send(fd, out, m, 0) < 0) {
                 break;
             }
-            fprintf(csv, "%d,%.0f,%.4f,%.4f,%d,%d,%.3f,%.3f\n",
-                    cycles, t_ms, ax, ay, ko, verdict, vx, vy);
+
+            decision_us = now_us() - t_recv;
+            period_us = (prev_recv == 0) ? 0 : (t_recv - prev_recv);
+            prev_recv = t_recv;
+            sum_decision += decision_us;
+            if (decision_us > max_decision) {
+                max_decision = decision_us;
+            }
+            if (period_us > max_period) {
+                max_period = period_us;
+            }
+
+            fprintf(csv, "%d,%.0f,%.4f,%.4f,%d,%d,%.3f,%.3f,%lld,%lld\n",
+                    cycles, t_ms, ax, ay, ko, verdict, vx, vy, decision_us, period_us);
             cycles++;
         }
 
@@ -176,6 +199,10 @@ int main(int argc, char **argv)
     close(fd);
     printf("mode=%s cycles=%d cycles_in_keepout=%d stop_cycles=%d skipped_lines=%d\n",
            safe ? "safe" : "naive", cycles, unsafe_cycles, stop_cycles, skipped_lines);
+    if (cycles > 0) {
+        printf("decision_us avg=%lld max=%lld, max_period_us=%lld\n",
+               sum_decision / cycles, max_decision, max_period);
+    }
     printf("log: %s\n", csv_name);
     return 0;
 }
