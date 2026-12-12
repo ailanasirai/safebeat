@@ -19,7 +19,9 @@ from simulator.driver import (
     SimulationDriver,
     build_simulation,
 )
+from simulator.geometry import segment_intersects_rect
 from simulator.loop import ArbitrationPendingError, PendingPriorityArbiter, ProposalArbiter, SingleSourceArbiter
+from simulator.proposals import R3Generator
 from simulator.transport import ConnectionAExitRequested
 from simulator.velocity import (
     FreshnessPolicy,
@@ -538,6 +540,41 @@ class TcpLoopbackIntegrationTests(unittest.TestCase):
         self.assertEqual(len(rig.proposals), 12)
         self.assertGreater(rig.sim.arm.position.x, 1.0)  # no Simulator-side keep-out clamping
         self.assertEqual(rig.sim.loop.counters.commands_accepted, 11)
+
+    def test_r3_reject_all_keeps_the_arm_outside_the_keep_out_region(self):
+        # Requirement 8.7: with a reject-all (silent) stub the arm stays outside the region.
+        # R3 only, so a single emitter and no D21 precedence rule. Production D6 policy.
+        data = base_config()
+        del data["nominal"]
+        data["r3"] = r3_section()  # (0.0, 0.5) -> (3.0, 0.5), straight through x 1.0..2.0
+        data["arm"]["initial_position"] = [0.0, 0.5]
+        cycles = data["r3"]["max_duration_cycles"] + 5  # the whole R3 window and beyond
+        rig = TcpRig(self, data=data, policy=HoldStillPolicy())
+        rect = rig.sim.config.r3.keep_out
+        initial = Position(0.0, 0.5)
+        self.assertFalse(rect.contains(initial.x, initial.y))
+
+        # Reference stream from the same Config: the planned path must really cross the region.
+        reference = R3Generator(rig.sim.config.r3)
+        expected = [v for v in (reference.next_proposal_velocity(c) for c in range(cycles)) if v is not None]
+        self.assertIsNotNone(reference.planned_entry_cycle)
+        self.assertEqual(reference.planned_position, (3.0, 0.5))  # path complete inside the run
+
+        with self.assertLogs("simulator.velocity", level="WARNING") as captured:
+            result = rig.driver.run(max_cycles=cycles, stop=rig.silent)
+        self.assertEqual(result, RunResult(cycles, "cycle_limit"))
+        self.assertEqual(len(captured.records), cycles)  # D6: every cycle without a Command held still
+
+        self.assertGreater(len(rig.proposals), 0)
+        self.assertEqual([(q.vx, q.vy) for q in rig.proposals], [(v.vx, v.vy) for v in expected])
+        self.assertEqual(rig.sim.loop.counters.commands_accepted, 0)
+
+        positions = [(t.arm_x, t.arm_y) for t in rig.telemetry]
+        self.assertEqual(len(positions), cycles)
+        self.assertFalse(any(rect.contains(x, y) for x, y in positions))
+        self.assertFalse(any(segment_intersects_rect(a, b, rect) for a, b in zip(positions, positions[1:])))
+        self.assertTrue(all(pos == (initial.x, initial.y) for pos in positions))
+        self.assertEqual(rig.sim.arm.position, initial)
 
     def test_inbound_bytes_on_p_are_drained_by_the_drivers_service_call(self):
         rig = TcpRig(self)
