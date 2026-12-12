@@ -8,8 +8,8 @@ behaviour lives in the existing modules.
 Stopping (requirement 5.11): a cycle limit, an explicit stop condition, or an
 interrupt (KeyboardInterrupt). All three close both connections and return a
 ``RunResult``. Any other exception, including the pending-decision exceptions
-(``MultipleCommandsError`` for D5, ``ArbitrationPendingError`` for D21, and
-``PolicyPendingError`` if the caller injects a policy that raises it) and
+(``ArbitrationPendingError`` for D21, and ``PolicyPendingError`` if the caller
+injects a policy that raises it) and
 ``ConnectionAExitRequested``, propagates unchanged after both connections are
 closed. Mapping them to exit statuses belongs to a future entry point.
 

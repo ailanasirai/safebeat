@@ -4,7 +4,7 @@ This note is for the team members integrating the QNX Safety Supervisor, the AI 
 
 > Placeholder values, not team-approved, not clinical or safety limits. This is a hackathon simulation. It makes no clinical safety claim and is not certified for any medical or safety use.
 
-**Status.** Requirements Revision 6 (`.kiro/specs/python-simulator-fault-injector/requirements.md`) is **not approved**. The Supervisor developer's acknowledgement of Requirements 12.5 and 12.6 is **outstanding**. Decisions D6, D15, D18, D19 and the D20 values are team-confirmed. The pending decisions listed in [Pending decisions](#pending-decisions) are not implemented and must not be assumed.
+**Status.** Requirements Revision 6 (`.kiro/specs/python-simulator-fault-injector/requirements.md`) is **not approved**. The Supervisor developer's acknowledgement of Requirements 12.5 and 12.6 is **outstanding**. Decisions D6, D15, D18, D19 and the D20 values are team-confirmed. D5 (latest Command wins) is confirmed by Aila and implemented, but the formal requirements update is still pending: Revision 6 still lists D5 as PENDING (see [Several Commands in one cycle](#several-commands-in-one-cycle-d5-confirmed-by-aila)). The pending decisions listed in [Pending decisions](#pending-decisions) are not implemented and must not be assumed.
 
 ## Connection topology (D15, team-confirmed)
 
@@ -143,7 +143,7 @@ run_from_config(
 |---|---|
 | Cycle limit, duration reached, or interrupt | `0` |
 | Config error, non-finite outgoing value, or loss of Connection A with `on_disconnect = "exit"` | `1` (the spec requires only "non-zero") |
-| `ArbitrationPendingError` (D21), `MultipleCommandsError` (D5), or `PolicyPendingError` from a caller-injected policy | Not converted: the exception propagates after the connections are closed |
+| `ArbitrationPendingError` (D21), or `PolicyPendingError` from a caller-injected policy | Not converted: the exception propagates after the connections are closed |
 
 ## Integration assumptions and limitations
 
@@ -174,6 +174,17 @@ How to read it for integration results:
 - When building the run with `build_simulation(config)` and `SimulationDriver.from_simulation(simulation, pacer=...)`, read `simulation.selector.event_counts` after `run()` returns.
 - `run_from_config` returns only the exit status and does not expose the counter. With it, count the `simulator.velocity` warning lines instead; each line is one counted event.
 
+## Several Commands in one cycle (D5, confirmed by Aila)
+
+Network timing can deliver more than one `approved_command` before the Simulator's next cycle reads Connection A. The latest one wins.
+
+**Status.** Aila (Supervisor owner) confirmed this behaviour after several Commands arrived in one cycle during her integration runs, and the Simulator implements it. End-to-end QNX integration is not verified by this repository's tests. The requirements specification has not been updated: Revision 6 still marks D5 as PENDING, with latest-Command-wins as its working assumption (Requirement 4A.6), and Revision 6 itself is not approved.
+
+- All lines read from Connection A in a cycle are processed in arrival order before the velocity is selected. The last valid `approved_command` among them is applied in that cycle.
+- The earlier Commands of that cycle are superseded: never applied, not kept, and counted in `VelocitySelector.commands_superseded` (read `simulation.selector.commands_superseded` after `run()` returns). Every valid `approved_command` line, superseded or not, is still counted in `LoopCounters.commands_accepted`.
+- The applied Command lasts for that one cycle only. If the next cycle has no fresh Command, D6 holds the arm still; a superseded or earlier Command is never reused.
+- Invalid and misdirected lines in the same read are discarded as before and never replace a valid Command.
+
 ## Pending decisions
 
 These are unresolved. The Simulator implements none of them and has no defaults for them.
@@ -182,7 +193,6 @@ These are unresolved. The Simulator implements none of them and has no defaults 
 |---|---|---|
 | D1 | Port numbers for A and P | Must be supplied in the mapping |
 | D2 | Which side listens on each connection | Must be supplied in the mapping |
-| D5 | Several Commands in one cycle | Raises `MultipleCommandsError` |
 | D7 | Config file format | No file loading; `run_from_config` takes a parsed mapping |
 | D8 | Team velocity limit and how R2 derives from it | R2 takes explicit `vx`, `vy`; no velocity limit in the Simulator |
 | D21 | Priority between generators and overlapping R2/R3 windows | Two or more generators raise `ArbitrationPendingError` unless the caller injects a rule |
