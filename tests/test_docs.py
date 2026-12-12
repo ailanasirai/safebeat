@@ -111,9 +111,11 @@ class IntegrationNoteTests(unittest.TestCase):
 
     def test_pending_decisions_are_listed(self):
         pending = section(self.note, "Pending decisions")
-        for decision in ("D1", "D2", "D5", "D7", "D8", "D21", "D25"):
+        for decision in ("D1", "D2", "D7", "D8", "D21", "D25"):
             self.assertRegex(pending, rf"(?m)^\| {decision} \|", msg=decision)
-        self.assertNotRegex(pending, r"(?m)^\| D6 \|")  # D6 is team-confirmed and documented separately
+        # D6 is team-confirmed; D5 is confirmed by Aila. Both are documented in their own sections.
+        for confirmed in ("D5", "D6"):
+            self.assertNotRegex(pending, rf"(?m)^\| {confirmed} \|", msg=confirmed)
         self.assertIn("not approved", self.note)
         self.assertIn("acknowledgement of Requirements 12.5 and 12.6 is **outstanding**", self.note)
 
@@ -174,7 +176,12 @@ class IntegrationNoteTests(unittest.TestCase):
         self.assertEqual(inspect.signature(run_from_config).return_annotation, "int")
 
     def test_unresolved_policies_are_not_presented_as_implemented(self):
-        self.assertIn("Raises `MultipleCommandsError`", self.note)
+        self.assertNotIn("MultipleCommandsError", self.note)
+        d5 = section(self.note, "Several Commands in one cycle (D5, confirmed by Aila)")
+        self.assertIn("The latest one wins", d5)
+        self.assertIn("`VelocitySelector.commands_superseded`", d5)
+        self.assertIn("Revision 6 still marks D5 as PENDING", d5)  # spec update not claimed
+        self.assertNotRegex(self.note, r"D5[^.\n]*team-confirmed")
         self.assertIn("raise `ArbitrationPendingError` unless the caller injects a rule", self.note)
         self.assertNotRegex(self.note, r"(?i)stale (command|commands) (are|is) (held|zeroed)")
 

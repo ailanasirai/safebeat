@@ -26,7 +26,6 @@ from simulator.transport import ConnectionAExitRequested
 from simulator.velocity import (
     FreshnessPolicy,
     HoldStillPolicy,
-    MultipleCommandsError,
     PolicyPendingError,
     UnresolvedFreshnessPolicy,
     Velocity,
@@ -375,12 +374,6 @@ class PendingDecisionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             build_simulation(load_config(external_config()), arbiter_factory=lambda e: None)
 
-    def test_d5_two_commands_in_one_cycle_propagate_through_the_driver(self):
-        rig = TcpRig(self, data=external_config())
-        rig.supervisor_a.send(p.encode_approved_command(1.0, 0.0) + p.encode_approved_command(2.0, 0.0))
-        with self.assertRaises(MultipleCommandsError):
-            rig.driver.run(max_cycles=1)
-
     def test_exit_policy_on_a_propagates(self):
         data = external_config()
         data["connection_a"]["on_disconnect"] = "exit"
@@ -394,6 +387,24 @@ class PendingDecisionTests(unittest.TestCase):
             build_simulation({"proposal_source": "stand_in"})
         with self.assertRaises(ValueError):
             build_simulation(load_config(base_config()), freshness_policy="zero")
+
+
+class D5LatestCommandWinsTests(unittest.TestCase):
+    """D5 (latest Command wins, confirmed by Aila): several Commands in one cycle."""
+
+    def test_d5_several_commands_in_one_cycle_over_tcp_apply_the_latest(self):
+        rig = TcpRig(self, data=external_config(), policy=HoldStillPolicy())
+        rig.supervisor_a.send(b"".join(p.encode_approved_command(vx, 0.0) for vx in (1.0, 2.0, 3.0)))
+        select.select(rig.sim.connection_a.watch_sockets(), [], [], GUARD)
+        with self.assertLogs("simulator.velocity", level="WARNING") as captured:
+            result = rig.driver.run(max_cycles=2, stop=rig.silent)
+        self.assertEqual(result, RunResult(2, "cycle_limit"))
+        xs = [t.arm_x for t in rig.telemetry]
+        self.assertAlmostEqual(xs[0], 3.0 * 0.1, delta=1e-12)  # dt = 0.1 in base_config
+        self.assertEqual(xs[1], xs[0])  # one-cycle lifetime, then D6 holds still
+        self.assertEqual(len(captured.records), 1)
+        self.assertEqual(rig.sim.selector.commands_superseded, 2)
+        self.assertEqual(rig.sim.loop.counters.commands_accepted, 3)
 
 
 class RealTimePacerTests(unittest.TestCase):

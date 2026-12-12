@@ -33,7 +33,6 @@ from simulator.velocity import (
     CommandState,
     ConnectionStateError,
     FreshnessPolicy,
-    MultipleCommandsError,
     PolicyPendingError,
     Velocity,
     VelocitySelector,
@@ -494,12 +493,6 @@ class ProposalCadenceAndSequenceTests(unittest.TestCase):
 
 
 class PendingDecisionTests(unittest.TestCase):
-    def test_d5_two_commands_in_one_cycle_is_not_resolved_by_the_loop(self):
-        a = InMemoryConnectionA(receive_script=[[command_line(1.0, 0.0) + command_line(2.0, 0.0)]])
-        loop, a, arm = build(a=a)
-        with self.assertRaises(MultipleCommandsError):
-            loop.run_cycle()
-        self.assertEqual(arm.position, Position(0.0, 0.0))
 
     def test_d6_default_selector_refuses_to_choose_a_quiet_cycle_behaviour(self):
         loop, a, arm = build(policy=None)
@@ -543,6 +536,17 @@ class PendingDecisionTests(unittest.TestCase):
         loop, a, arm = build(a=InMemoryConnectionA(), p_conn=InMemoryConnectionP(), arbiter=arbiter)
         with self.assertRaises(ArbitrationPendingError):
             loop.run_cycle()
+
+
+class D5LatestCommandWinsTests(unittest.TestCase):
+    """D5 (latest Command wins, confirmed by Aila): several Commands in one cycle."""
+
+    def test_d5_two_commands_in_one_cycle_apply_the_later_one(self):
+        a = InMemoryConnectionA(receive_script=[[command_line(1.0, 0.0) + command_line(2.0, 0.0)]])
+        loop, a, arm = build(a=a)
+        loop.run_cycle()
+        self.assertAlmostEqual(arm.position.x, 2.0 * DT, delta=1e-12)
+        self.assertEqual(loop.counters.commands_accepted, 2)
 
 
 class ConnectionAndStaleHandlingTests(unittest.TestCase):

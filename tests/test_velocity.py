@@ -12,7 +12,6 @@ from simulator.velocity import (
     CommandState,
     ConnectionStateError,
     FreshnessPolicy,
-    MultipleCommandsError,
     PolicyPendingError,
     SelectedVelocity,
     Velocity,
@@ -179,12 +178,6 @@ class PendingDecisionBoundaryTests(unittest.TestCase):
         with self.assertRaises(PolicyPendingError):
             selector.select(True)
 
-    def test_second_command_in_one_cycle_is_refused_until_d5_is_decided(self):
-        selector = VelocitySelector(5)
-        selector.submit(cmd(1.0, 0.0))
-        with self.assertRaises(MultipleCommandsError):
-            selector.submit(cmd(2.0, 0.0))
-
     def test_policy_must_return_a_finite_velocity(self):
         class NanPolicy(FreshnessPolicy):
             def velocity(self, state, last_command):
@@ -198,6 +191,29 @@ class PendingDecisionBoundaryTests(unittest.TestCase):
             VelocitySelector(5, NanPolicy()).select(True)
         with self.assertRaises(TypeError):
             VelocitySelector(5, WrongTypePolicy()).select(True)
+
+
+class D5LatestCommandWinsTests(unittest.TestCase):
+    """D5 (latest Command wins, confirmed by Aila): several Commands in one cycle."""
+
+    def test_d5_latest_command_in_one_cycle_wins_and_earlier_ones_are_counted(self):
+        selector = VelocitySelector(5, ZeroAlwaysPolicy())
+        selector.submit(cmd(1.0, 0.0))
+        selector.submit(cmd(2.0, 0.0))
+        selector.submit(cmd(3.0, -1.0))
+        selected = selector.select(True)
+        self.assertEqual((selected.vx, selected.vy, selected.state), (3.0, -1.0, S.FRESH))
+        self.assertEqual(selector.commands_superseded, 2)
+        self.assertEqual(selector.select(True).state, S.NO_NEW_COMMAND)  # nothing carried over
+        self.assertEqual(selector.commands_superseded, 2)
+
+    def test_d5_a_rejected_command_does_not_replace_the_pending_one(self):
+        selector = VelocitySelector(5, ZeroAlwaysPolicy())
+        selector.submit(cmd(1.0, 0.0))
+        with self.assertRaises(ValueError):
+            selector.submit(p.ApprovedCommand(float("nan"), 0.0))
+        self.assertEqual(selector.select(True).vx, 1.0)
+        self.assertEqual(selector.commands_superseded, 0)
 
 
 class BoundaryTests(unittest.TestCase):
