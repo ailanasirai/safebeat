@@ -6,8 +6,25 @@ import sys
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 
+from simulator import velocity
 from simulator.app import run_from_config
 from simulator.driver import RealTimePacer
+
+# Decision D5 (several Commands in one cycle) is still pending in the simulator,
+# which raises MultipleCommandsError. For integration runs we apply "latest wins"
+# here, without editing simulator/, and count how often it happens.
+SUPERSEDED = [0]
+_original_submit = velocity.VelocitySelector.submit
+
+
+def _submit_latest_wins(self, command):
+    if self._pending is not None:
+        self._pending = None
+        SUPERSEDED[0] += 1
+    _original_submit(self, command)
+
+
+velocity.VelocitySelector.submit = _submit_latest_wins
 
 CONFIG = {
     "proposal_source": "stand_in",
@@ -42,6 +59,7 @@ CONFIG = {
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("simulator.velocity").setLevel(logging.ERROR)
-    print("Simulator waiting for the supervisor on port 5000 (120 s max)")
-    code = run_from_config(CONFIG, duration_s=120, pacer=RealTimePacer(10))
+    print("Simulator waiting for the supervisor on port 5000 (600 s max)")
+    code = run_from_config(CONFIG, duration_s=600, pacer=RealTimePacer(10))
     print("Simulator exit code:", code)
+    print("Superseded commands (D5, latest wins):", SUPERSEDED[0])

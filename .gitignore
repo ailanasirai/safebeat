@@ -10,3 +10,5 @@ src/safety
 src/supervisor
 src/supervisor_net
 __pycache__/
+src/supervisor_main
+src/sim_log.txt
