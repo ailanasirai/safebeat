@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from enum import Enum
 from typing import Any, Dict, Iterable, Optional, Tuple
 
+from .fault_events import FaultEventRecorder
 from .protocol import Telemetry
 
 
@@ -184,7 +185,7 @@ def _scaled(delta: int, k: int, n: int) -> int:
     return -magnitude if delta < 0 else magnitude
 
 
-class R4Fault:
+class R4Fault(FaultEventRecorder):
     """Overrides vitals for one deterministic window of cycles.
 
     In ramp mode each overridden field moves linearly from the normal value it
@@ -192,13 +193,19 @@ class R4Fault:
     ``ramp_cycles`` active cycles (intermediate values rounded half away from
     zero) and holding it until the window ends. Cycles must be offered in
     non-decreasing order.
+
+    Lifecycle events (6.5): ``started`` in the first active cycle and ``ended``
+    in the first cycle after the window, each recorded once.
     """
+
+    FAULT_ID = "R4"
 
     def __init__(self, config: R4Config) -> None:
         if not isinstance(config, R4Config):
             raise ValueError("config must be an R4Config")
         self._cfg = config
         self._starts: Dict[str, int] = {}
+        self._init_fault_events()
 
     @property
     def config(self) -> R4Config:
@@ -213,7 +220,10 @@ class R4Fault:
         """Return the vitals for ``cycle``: ``normal`` outside the window, overridden inside."""
         if not self.is_active(cycle):
             self._starts.clear()
+            if cycle >= self._cfg.start_cycle + self._cfg.duration_cycles:
+                self._record_inactive(cycle)
             return normal
+        self._record_active(cycle)
         index = cycle - self._cfg.start_cycle
         hr = normal.hr if self._cfg.hr is None else self._value("hr", index, normal.hr, self._cfg.hr)
         spo2 = normal.spo2 if self._cfg.spo2 is None else self._value("spo2", index, normal.spo2, self._cfg.spo2)

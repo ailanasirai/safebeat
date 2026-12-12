@@ -31,11 +31,13 @@ the run (the caller decides how, requirement 5.12):
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from typing import List, Optional, Sequence
 
 from .arm import ArmModel
+from .fault_events import EMPTY_PATH, ENDED, FaultEventRecorder
 from .framing import FramedLine, FrameEvent, OversizedLine
 from .protocol import (
     LineKind,
@@ -48,6 +50,8 @@ from .protocol import (
 from .proposals import ProposalEmitter
 from .velocity import CommandState, VelocitySelector
 from .vitals import VitalsGenerator, to_telemetry
+
+fault_log = logging.getLogger("simulator.faults")
 
 
 class ArbitrationPendingError(RuntimeError):
@@ -178,7 +182,11 @@ class SimulationLoop:
         *,
         connection_p: Optional[ConnectionP] = None,
         arbiter: Optional[ProposalArbiter] = None,
+        fault_sources: Sequence[FaultEventRecorder] = (),
     ) -> None:
+        fault_sources = tuple(fault_sources)
+        if not all(isinstance(source, FaultEventRecorder) for source in fault_sources):
+            raise ValueError("every fault source must be a FaultEventRecorder")
         for value, kind, name in (
             (config, LoopConfig, "config"),
             (connection_a, ConnectionA, "connection_a"),
@@ -201,6 +209,7 @@ class SimulationLoop:
         self._vitals = vitals
         self._p = connection_p
         self._arbiter = arbiter
+        self._fault_sources = fault_sources
         self._cycle = 0
         self.counters = LoopCounters()
 
@@ -214,7 +223,42 @@ class SimulationLoop:
             raise ValueError("cycles must be a non-negative integer")
         return [self.run_cycle() for _ in range(cycles)]
 
+    def _log_fault_events(self) -> None:
+        """Log each recorded fault lifecycle event with the loop's own ``t_ms`` for its cycle."""
+        interval = self._config.cycle_interval_ms
+        for source in self._fault_sources:
+            for event in source.drain_fault_events():
+                t_ms = event.cycle * interval
+                if event.kind == EMPTY_PATH:
+                    fault_log.info(
+                        "fault %s empty path: cycle=%d t_ms=%d (every waypoint already within tolerance; no Proposals)",
+                        event.fault,
+                        event.cycle,
+                        t_ms,
+                    )
+                elif event.kind == ENDED:
+                    fault_log.info(
+                        "fault %s ended: cycle=%d t_ms=%d last_active_cycle=%d",
+                        event.fault,
+                        event.cycle,
+                        t_ms,
+                        event.last_active_cycle,
+                    )
+                else:
+                    fault_log.info("fault %s started: cycle=%d t_ms=%d", event.fault, event.cycle, t_ms)
+
     def run_cycle(self) -> CycleResult:
+        """Run one cycle (steps 1 to 6), then log its fault lifecycle events (6.5, 8.13).
+
+        The events are drained in ``finally``, so events recorded before a later
+        step raises are still logged. The exception itself propagates unchanged.
+        """
+        try:
+            return self._run_cycle_steps()
+        finally:
+            self._log_fault_events()
+
+    def _run_cycle_steps(self) -> CycleResult:
         cycle = self._cycle
         counters = self.counters
 
