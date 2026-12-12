@@ -1,0 +1,162 @@
+{
+  "summary": {
+    "url": "http://127.0.0.1:4317/",
+    "windowSeconds": 603.6,
+    "commitsPerSecond": 17.76,
+    "normalCommitsPerSecond": 16.68,
+    "faultCommitsPerSecond": 18.84,
+    "framesPerSecond": 20,
+    "heapMB": {
+      "start": 12.45,
+      "end": 16.07,
+      "max": 16.07
+    },
+    "nodes": {
+      "start": 989,
+      "end": 3576,
+      "max": 3576
+    },
+    "listeners": {
+      "min": 1886,
+      "max": 1896
+    },
+    "maxSamples": 600,
+    "maxEvents": 200,
+    "consoleProblems": 0
+  },
+  "records": [
+    {
+      "phase": "start",
+      "t": 35334.89999999106,
+      "commits": 553,
+      "frame": 687,
+      "samples": 600,
+      "events": 2,
+      "health": "live",
+      "heapMB": 12.45,
+      "nodes": 989,
+      "listeners": 1896
+    },
+    {
+      "phase": "normal",
+      "t": 95979,
+      "commits": 1564,
+      "frame": 1901,
+      "samples": 600,
+      "events": 2,
+      "health": "live",
+      "heapMB": 13.11,
+      "nodes": 989,
+      "listeners": 1892
+    },
+    {
+      "phase": "faults",
+      "t": 161801.69999998808,
+      "commits": 2817,
+      "frame": 3217,
+      "samples": 600,
+      "events": 92,
+      "health": "live",
+      "heapMB": 15.08,
+      "nodes": 2172,
+      "listeners": 1896
+    },
+    {
+      "phase": "normal",
+      "t": 222268.59999999404,
+      "commits": 3825,
+      "frame": 4425,
+      "samples": 600,
+      "events": 92,
+      "health": "live",
+      "heapMB": 12.68,
+      "nodes": 2132,
+      "listeners": 1886
+    },
+    {
+      "phase": "faults",
+      "t": 288116.6999999881,
+      "commits": 5086,
+      "frame": 5743,
+      "samples": 600,
+      "events": 182,
+      "health": "live",
+      "heapMB": 15.61,
+      "nodes": 3329,
+      "listeners": 1896
+    },
+    {
+      "phase": "normal",
+      "t": 348592.299999997,
+      "commits": 6096,
+      "frame": 6953,
+      "samples": 600,
+      "events": 182,
+      "health": "live",
+      "heapMB": 14.36,
+      "nodes": 3342,
+      "listeners": 1896
+    },
+    {
+      "phase": "faults",
+      "t": 415162.799999997,
+      "commits": 7320,
+      "frame": 8283,
+      "samples": 600,
+      "events": 200,
+      "health": "live",
+      "heapMB": 15.94,
+      "nodes": 3573,
+      "listeners": 1892
+    },
+    {
+      "phase": "normal",
+      "t": 475540.09999999404,
+      "commits": 8328,
+      "frame": 9490,
+      "samples": 600,
+      "events": 200,
+      "health": "live",
+      "heapMB": 14.59,
+      "nodes": 3563,
+      "listeners": 1896
+    },
+    {
+      "phase": "faults",
+      "t": 541767.5,
+      "commits": 9575,
+      "frame": 10817,
+      "samples": 600,
+      "events": 200,
+      "health": "live",
+      "heapMB": 16.04,
+      "nodes": 3576,
+      "listeners": 1892
+    },
+    {
+      "phase": "normal",
+      "t": 602257.8999999911,
+      "commits": 10583,
+      "frame": 12025,
+      "samples": 600,
+      "events": 200,
+      "health": "live",
+      "heapMB": 15.81,
+      "nodes": 3560,
+      "listeners": 1890
+    },
+    {
+      "phase": "faults",
+      "t": 638937,
+      "commits": 11273,
+      "frame": 12757,
+      "samples": 600,
+      "events": 200,
+      "health": "live",
+      "heapMB": 16.07,
+      "nodes": 3576,
+      "listeners": 1892
+    }
+  ],
+  "problems": []
+}
