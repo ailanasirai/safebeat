@@ -3,3 +3,10 @@ hello
 *.o
 output/
 local/
+src/compare
+src/hello
+src/nettest
+src/safety
+src/supervisor
+src/supervisor_net
+__pycache__/
