@@ -57,6 +57,13 @@ CONFIG = {
     "r2": {"start_cycle": 100, "duration_cycles": 1, "vx": 0.5, "vy": 0.0},
 }
 
+# External mode: a separate planner (src/planner.py) sends the proposals.
+# The simulator opens no Connection P and rejects r2/r3 sections.
+if "--external" in sys.argv:
+    CONFIG["proposal_source"] = "external"
+    CONFIG.pop("r2", None)
+    CONFIG.pop("connection_p", None)
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)
     logging.getLogger("simulator.velocity").setLevel(logging.ERROR)
