@@ -27,9 +27,13 @@ uses ``HoldStillPolicy`` unless the caller injects another policy.
 without one, it uses ``UnresolvedFreshnessPolicy``, which raises
 ``PolicyPendingError``; that is kept for direct, low-level use and tests.
 
-Pending decision D5 (several Commands in one cycle): ``submit`` raises
-``MultipleCommandsError`` if a second Command arrives before ``select``, so the
-caller must resolve D5 explicitly instead of getting an unreviewed behaviour.
+Decision D5 (confirmed by Aila; the requirements update is still pending): when
+several Commands arrive in one cycle, the latest one wins. Every ``submit``
+before the cycle's ``select`` replaces the pending Command, so ``select``
+applies the last Command received in that cycle. Each replaced Command is
+counted in ``commands_superseded``, is never applied and is not kept:
+``select`` clears the pending Command, so nothing carries over to a later
+cycle, where D6 applies again.
 """
 
 from __future__ import annotations
@@ -59,10 +63,6 @@ class CommandState(Enum):
 
 class PolicyPendingError(RuntimeError):
     """A freshness policy is needed but the team has not decided it (D6)."""
-
-
-class MultipleCommandsError(RuntimeError):
-    """A second Command was submitted in one cycle (decision D5 is pending)."""
 
 
 class ConnectionStateError(RuntimeError):
@@ -145,6 +145,7 @@ class VelocitySelector:
         self._last = ApprovedCommand(0.0, 0.0)  # 4A.10
         self._age = 0
         self._pending: Optional[ApprovedCommand] = None
+        self._superseded = 0
         self._state: Optional[CommandState] = None
         self._events: Dict[CommandState, int] = {
             CommandState.NO_NEW_COMMAND: 0,
@@ -156,6 +157,11 @@ class VelocitySelector:
     def event_counts(self) -> Dict[CommandState, int]:
         """Cycles without a fresh Command so far, by state. One count per logged event."""
         return dict(self._events)
+
+    @property
+    def commands_superseded(self) -> int:
+        """Commands replaced by a later Command in the same cycle and never applied (D5)."""
+        return self._superseded
 
     @property
     def state(self) -> Optional[CommandState]:
@@ -171,12 +177,17 @@ class VelocitySelector:
         return self._last
 
     def submit(self, command: ApprovedCommand) -> None:
-        """Offer a decoded Command for the next select(). Accepts nothing else."""
+        """Offer a decoded Command for the next select(). Accepts nothing else.
+
+        D5: a later Command in the same cycle replaces the pending one, which is
+        counted as superseded. Validation happens first, so a rejected Command
+        never replaces a valid one.
+        """
         if not isinstance(command, ApprovedCommand):
             raise TypeError(f"only an ApprovedCommand can drive the arm, got {type(command).__name__}")
         _finite_pair(command.vx, command.vy, "ApprovedCommand")
         if self._pending is not None:
-            raise MultipleCommandsError("a Command is already pending this cycle (decision D5 is pending)")
+            self._superseded += 1
         self._pending = command
 
     def accept(self, classified: ClassifiedLine) -> bool:

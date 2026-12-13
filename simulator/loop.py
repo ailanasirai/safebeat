@@ -19,10 +19,13 @@ Safety boundaries kept here:
     classified from a line on Connection A. Proposals go to Connection P only.
   * Nothing is clamped, validated or sanitised. There is no Supervisor logic.
 
+D5 (confirmed by Aila): all lines from one ``receive`` are processed in arrival
+order before ``select``, so when several Commands arrive in one cycle the
+latest one is applied (see ``VelocitySelector.submit``).
+
 Decisions that are still pending are NOT resolved here. They surface as the
 existing, documented exceptions, which propagate out of ``run_cycle`` and end
 the run (the caller decides how, requirement 5.12):
-  * D5  two Commands in one cycle        -> ``MultipleCommandsError``
   * D6  quiet, stale or lost connection  -> ``PolicyPendingError`` unless the
         caller injected a freshness policy into the selector
   * D21 several active generators        -> ``ArbitrationPendingError`` unless
@@ -269,7 +272,7 @@ class SimulationLoop:
             elif isinstance(event, FramedLine):
                 classified = classify_line_on_connection_a(event.data)
                 if classified.kind is LineKind.COMMAND:
-                    self._selector.accept(classified)  # raises MultipleCommandsError (D5 pending)
+                    self._selector.accept(classified)  # D5: a later Command this cycle replaces it
                     counters.commands_accepted += 1
                 elif classified.kind is LineKind.INVALID:
                     counters.invalid += 1

@@ -10,9 +10,9 @@ from simulator import velocity
 from simulator.app import run_from_config
 from simulator.driver import RealTimePacer
 
-# Decision D5 (several Commands in one cycle) is still pending in the simulator,
-# which raises MultipleCommandsError. For integration runs we apply "latest wins"
-# here, without editing simulator/, and count how often it happens.
+# Decision D5 (several Commands in one cycle): on older simulator versions it
+# raises MultipleCommandsError. By default we apply "latest wins" here and count
+# how often it happens. Pass --no-d5-patch to test the simulator's own D5 fix.
 SUPERSEDED = [0]
 _original_submit = velocity.VelocitySelector.submit
 
@@ -24,7 +24,8 @@ def _submit_latest_wins(self, command):
     _original_submit(self, command)
 
 
-velocity.VelocitySelector.submit = _submit_latest_wins
+if "--no-d5-patch" not in sys.argv:
+    velocity.VelocitySelector.submit = _submit_latest_wins
 
 CONFIG = {
     "proposal_source": "stand_in",
@@ -55,6 +56,13 @@ CONFIG = {
     # One generator only: several at once need decision D21.
     "r2": {"start_cycle": 100, "duration_cycles": 1, "vx": 0.5, "vy": 0.0},
 }
+
+# External mode: a separate planner (src/planner.py) sends the proposals.
+# The simulator opens no Connection P and rejects r2/r3 sections.
+if "--external" in sys.argv:
+    CONFIG["proposal_source"] = "external"
+    CONFIG.pop("r2", None)
+    CONFIG.pop("connection_p", None)
 
 if __name__ == "__main__":
     logging.basicConfig(level=logging.WARNING)

@@ -2,7 +2,7 @@
 
 **SafeBeat** is a safety layer for an AI-assisted, simulated medical robot running on QNX 8.0. A small, trusted supervisor checks every AI movement command against a written safety contract and never waits for the AI. If the AI is late, unsafe or unavailable, the supervisor forces a safe state.
 
-> **SafeBeat is a simulation prototype built for the QNX Global Hackathon 2026 (Robotics & Medical).** No real patient, robot or medical device is involved. It is not a medical device and makes no clinical, safety or certification claim. The monitoring dashboard currently shows **mock telemetry** only; no QNX measurement appears in it.
+> **SafeBeat is a simulation prototype built for the QNX Global Hackathon 2026 (Robotics & Medical).** No real patient, robot or medical device is involved. It is not a medical device and makes no clinical, safety or certification claim. Recorded QNX results are in [Results](#results). The monitoring dashboard has a mock demo mode and a recorded-run replay mode; it is not connected to live QNX telemetry.
 
 ### Problem
 
@@ -12,30 +12,29 @@ Software and system faults in robotic medical systems are documented and reach p
 
 SafeBeat places a trusted supervisor between an untrusted AI planner and the robot:
 
-- The supervisor runs a fixed 10 ms control cycle at high priority on QNX.
+- The supervisor runs a control cycle with a nominal 10 ms period on QNX.
 - Every AI command must arrive within its validity window and pass the safety rules. Otherwise the supervisor holds, clamps or stops.
 - A naive design (AI and control loop together) and the SafeBeat design are run through the same fault scenarios and compared.
 
-The timing values (10 ms control period, 50 ms AI command validity window) are initial parameters. They are tuned during development and will be reported as measured, not as guarantees.
+The timing values (10 ms control period, 50 ms AI command validity window) are nominal initial parameters, not verified guarantees. The recorded periods are reported in [Results](#results).
 
 ### Architecture
 
 ```
  AI command source ──proposal (Connection P)──▶ ┌──────────────────────┐
  (planner / fault injector)                     │  QNX Supervisor (C)  │
-                                                │  10 ms cycle, rules  │
+                                                │ nominal 10 ms cycle  │
  Python Simulator ──telemetry (Connection A)──▶ │  R1–R3 implemented   │
   (arm + vitals)  ◀─approved_command (Conn. A)─ └──────────┬───────────┘
-                                                           │ metrics (format pending)
-                                                           ▼
-                                           host-side WebSocket bridge (approved, not built)
+                                                           │ per-cycle CSV logs (results/)
                                                            ▼
                                               Monitoring dashboard (browser)
-                                              currently driven by mock telemetry
+                                              mock demo or recorded CSV replay
+                                              (live WebSocket bridge not built)
 ```
 
 **QNX supervisor** (`src/`, C, owner: Aila). The trusted core.
-- `supervisor.c` runs the 10 ms timing loop.
+- `supervisor.c` runs the timing loop (nominal 10 ms period).
 - `safety.c` implements rules R1 (late command: stop), R2 (unsafe speed: clamp) and R3 (planned path through the keep-out zone: stop).
 - `compare.c` replays the naive design against the SafeBeat design.
 - `hello.c` is the first QNX proof program.
@@ -51,7 +50,7 @@ The timing values (10 ms control period, 50 ms AI command validity window) are i
 - a naive vs SafeBeat comparison;
 - fault controls, the robot workspace, simulated vitals and the safety event log.
 
-It runs entirely on deterministic mock telemetry until the supervisor metrics format is confirmed. See [dashboard/README.md](dashboard/README.md).
+It has two modes: a mock demo driven by deterministic mock telemetry, and a replay of recorded QNX runs read from `results/`. It is not connected to live QNX telemetry. See [Running the dashboard](#running-the-dashboard) and [dashboard/README.md](dashboard/README.md).
 
 ### Repository structure
 
@@ -62,6 +61,7 @@ It runs entirely on deterministic mock telemetry until the supervisor metrics fo
 ├── src/                      QNX supervisor sources (C)
 ├── simulator/                Python simulator and fault injector
 ├── tests/                    simulator tests (unittest / pytest)
+├── results/                  recorded per-cycle CSV logs from the QNX VM runs
 ├── docs/
 │   └── simulator-integration.md   connections, message schemas, timing, Supervisor contract
 ├── dashboard/                monitoring dashboard (self-contained npm project)
@@ -76,7 +76,7 @@ It runs entirely on deterministic mock telemetry until the supervisor metrics fo
 |---|---|
 | Dashboard | Node.js 20 or newer and npm. The dev-only browser checks also need Node.js 22+ and Chrome or Chromium |
 | Simulator | Python 3 (standard library only); `pytest` is optional for running its tests |
-| Supervisor | QNX SDP 8.0 and a QNX 8.0 target such as a QEMU VM. *Setup details to be added by Aila* |
+| Supervisor | QNX SDP 8.0 and a QNX 8.0 target. The recorded results used a QNX 8.0 VM in VMware. *Setup details to be added by Aila* |
 
 ### Running the dashboard
 
@@ -89,7 +89,12 @@ npm run build     # production build into dashboard/dist
 npm run preview   # serve the production build
 ```
 
-The dashboard shows a persistent **MOCK TELEMETRY** banner. All of its values are scripted illustrations from a seeded mock, not QNX results. Configuration, the demo sequence and the browser checks are described in [dashboard/README.md](dashboard/README.md).
+The dashboard has two modes, chosen with the buttons at the top of the page:
+
+- **Mock demo (simulated)**, the default: a persistent **MOCK TELEMETRY** banner. All values are scripted illustrations from a seeded mock, not QNX results.
+- **Recorded QNX replay** (or open `http://localhost:5173/#replay`): replays `results/safebeat_naive.csv` and `results/safebeat_safe.csv` side by side. It shows the recorded arm position against the rectangular keep-out zone (x 0.30–0.50, y 0.20–0.40), the recorded verdict per cycle and the in-keep-out count, all read from the CSV files. It is labelled **RECORDED QNX VM REPLAY — NOT LIVE DATA**: one recorded run per controller on VMware, so results are indicative. Latency, vitals, AI timing and full supervisor state are not in the CSVs and are not shown.
+
+Configuration, the demo sequence and the browser checks are described in [dashboard/README.md](dashboard/README.md).
 
 ### Running the simulator
 
@@ -97,7 +102,7 @@ See the [Simulator](#simulator) section below and [docs/simulator-integration.md
 
 ### QNX supervisor: build and run
 
-> **Placeholder for Aila.** Add the QNX SDP 8.0 / QEMU target setup and the build and run commands for `supervisor.c`, `safety.c` and `compare.c`. Also add how the supervisor connects to the simulator on Connections A and P.
+> **Placeholder for Aila.** Add the QNX SDP 8.0 / VMware target setup and the build and run commands for `supervisor.c`, `safety.c` and `compare.c`. Also add how the supervisor connects to the simulator on Connections A and P.
 
 ### Integration and message formats
 
@@ -114,9 +119,9 @@ See the [Simulator](#simulator) section below and [docs/simulator-integration.md
 - Exact schemas, timing values and the Supervisor contract are in the integration note.
 
 **Approved but not yet implemented:**
-- **Bridge:** a host-side WebSocket bridge between the supervisor's metrics output and the dashboard. Browsers cannot read the TCP JSON Lines links directly.
+- **Bridge:** a host-side WebSocket bridge between the supervisor's metrics output and the dashboard. Browsers cannot read the TCP JSON Lines links directly. The bridge is needed only for live telemetry; the recorded replay reads the CSV files and does not use it.
 
-**Still to agree before the dashboard can show real data:**
+**Still to agree before the dashboard can show live data:**
 - **Metrics schema:** loop period, execution duration, AI latency, deadline misses, naive vs SafeBeat, and their publish rate.
 - **Session handshake:** a bridge handshake that authorizes a telemetry session, with strictly increasing connection ids.
 - **Fault commands:** how fault commands are acknowledged, and the timeout to use.
@@ -129,31 +134,67 @@ The dashboard's provisional side of this contract is documented in `dashboard/sr
 | Scenario | Where it is produced | What should happen |
 |---|---|---|
 | S1 normal operation | Simulator nominal Proposals | Supervisor NORMAL; commands approved |
-| S2 CPU flood | QNX / AI side (not the simulator) | Supervisor loop keeps its period while the AI degrades |
+| S2 CPU flood | QNX / AI side (not the simulator) | Supervisor keeps the arm out of the keep-out zone while the CPU is loaded |
 | S3 AI delay (200 ms) | QNX / AI side | R1: late commands are not used; the arm holds, then stops |
-| S4 AI killed | QNX / AI side | Safe stop, then recovery |
+| S4 AI killed (1500 ms) | QNX / AI side | Safe stop, then recovery |
 | R2 out-of-range command | Simulator fault injector | Supervisor clamps or rejects |
 | R3 keep-out path | Simulator fault injector | Supervisor stops before the patient zone |
 | R4 abnormal vitals | Simulator fault injector | Defined by the Supervisor contract |
 
-The dashboard can already replay S1 to S4 with **mock** data for presentation (`cd dashboard && npm run dev`).
+The measured outcomes of S1 to S4 are in [Results](#results). The dashboard's mock demo mode also plays S1 to S4 with **mock** data for presentation (`cd dashboard && npm run dev`); those values are not measurements.
 
 ### Results
 
-> **Placeholder for Aila: actual QNX measurements.** Add the measured results here, for example control-loop period and jitter percentiles under S1 and S2, time to safe state under S3 and S4, and unsafe commands executed for naive vs SafeBeat. Include the run conditions (QEMU, number of runs, duration).
+**Experimental setup.** Each scenario was recorded once per controller (naive and SafeBeat) on QNX 8.0 running inside a VMware virtual machine. Each run logged 300 control cycles to a CSV file in `results/`. In S2 the CPU flood was four busy loops running inside the VM. In S3 the AI commands were delayed by 200 ms. In S4 the AI was killed (1500 ms). These are single runs, so the results are indicative only.
 
-| Metric | Naive design | SafeBeat | Conditions |
-|---|---|---|---|
-| *to be added* | — | — | — |
+**Cycles inside the keep-out zone** (count of cycles with `in_keepout = 1`, out of 300):
 
-No results are reported in this README yet. Dashboard figures and screenshots are mock data and must not be read as measurements.
+| Scenario | Naive | SafeBeat |
+|---|---|---|
+| S1 normal operation | 46/300 | 0/300 |
+| S2 CPU flood | 41/300 | 0/300 |
+| S3 AI delay (200 ms) | 66/300 | 0/300 |
+| S4 AI killed (1500 ms) | 80/300 | 0/300 |
+
+**Timing** (ms; mean of `decision_us` and maximum of `period_us`, converted from µs):
+
+| Scenario | Naive mean decision | SafeBeat mean decision | Naive max period | SafeBeat max period |
+|---|---|---|---|---|
+| S1 | 0.136 | 0.150 | 22.742 | 25.953 |
+| S2 | 8.761 | 8.520 | 167.295 | 43.760 |
+| S3 | 0.206 | 0.218 | 23.184 | 69.302 |
+| S4 | 0.191 | 0.233 | 21.328 | 23.881 |
+
+Decision time is the time the supervisor spent deciding on a command within one cycle, measured inside the supervisor. It is not end-to-end network latency. Period is the recorded time between consecutive cycles.
+
+**Interpretation.**
+- In every scenario the naive design drove the arm into the keep-out zone, and SafeBeat recorded 0 keep-out cycles. This is an experimental observation from one run per scenario, not proof of guaranteed safety.
+- SafeBeat did not consistently meet the nominal 10 ms control period. Its maximum recorded period ranged from 23.881 ms (S4) to 69.302 ms (S3). The naive design also exceeded 10 ms in every scenario.
+- Under the S2 CPU flood, mean decision time increased for both designs: naive from 0.136 ms (S1) to 8.761 ms, SafeBeat from 0.150 ms (S1) to 8.520 ms. The naive design's maximum period reached 167.295 ms, against 43.760 ms for SafeBeat.
+- In S3 and S4, the SafeBeat logs show the supervisor holding the arm instead of applying late or missing AI commands. In S3, 223 of 300 cycles have verdict 3 (`V_HOLD_LATE`). In S4, 158 cycles have verdict 4 (`V_HOLD_LOST`) and 1 has verdict 3. The naive logs record verdict 0 (`V_OK`) in every cycle.
+
+**Source data:**
+
+| Scenario | Naive | SafeBeat |
+|---|---|---|
+| S1 | [results/latency_naive.csv](results/latency_naive.csv) | [results/latency_safe.csv](results/latency_safe.csv) |
+| S2 | [results/s2_naive.csv](results/s2_naive.csv) | [results/s2_safe.csv](results/s2_safe.csv) |
+| S3 | [results/s3_naive.csv](results/s3_naive.csv) | [results/s3_safe.csv](results/s3_safe.csv) |
+| S4 | [results/s4_naive.csv](results/s4_naive.csv) | [results/s4_safe.csv](results/s4_safe.csv) |
+
+Mock-mode dashboard figures and screenshots are mock data and must not be read as measurements. The dashboard's replay mode displays recorded CSV files from `results/` without changing them.
 
 ### Limitations
 
-- **Simulation only:** no real patient, robot or medical device. Not a medical device. No clinical, safety or certification claim.
-- **Not the certified product:** the prototype uses the free QNX SDP 8.0, not the safety-certified QNX OS for Safety.
-- **QEMU timing:** timing measured under QEMU is indicative and will be compared between designs, not treated as absolute.
-- **Mock dashboard:** the dashboard uses mock telemetry. The WebSocket bridge and the real dashboard adapter are not implemented.
+- **VM timing:** all runs used QNX 8.0 inside VMware. Timing is indicative and is not a real-time guarantee.
+- **Single runs:** each scenario was recorded once per design. Repeated statistical experiments were not completed.
+- **ClockPeriod:** `ClockPeriod` is not supported on this VM, so the system tick could not be made finer.
+- **Equal priority in S2:** the supervisor and the CPU flood ran at the same priority.
+- **Latency scope:** decision latency is measured inside the supervisor, not as a network round trip.
+- **Firewall:** VM-to-host TCP communication requires a firewall exception.
+- **Dashboard replay:** the dashboard replays recorded runs and is not connected to live QNX telemetry. It currently replays only the original normal-run CSV pair (`results/safebeat_naive.csv` and `results/safebeat_safe.csv`), not the S1 to S4 files above. The WebSocket bridge and live dashboard adapter are not implemented.
+- **Simulation only:** no real patients, robot or medical hardware are involved.
+- **No medical claims:** SafeBeat is not a medical device and makes no medical certification or clinical safety claim. The prototype uses the free QNX SDP 8.0, not the safety-certified QNX OS for Safety.
 - **Initial parameters:** timing values, speed limits, keep-out geometry and vitals bands are initial placeholders, tunable and not team-approved clinical or safety limits.
 - **Simulator start-up:** the simulator has no CLI or configuration file loader yet, and several simulator decisions are still pending (see the integration note).
 

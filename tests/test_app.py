@@ -19,7 +19,6 @@ from simulator.transport import Role
 from simulator.velocity import (
     FreshnessPolicy,
     HoldStillPolicy,
-    MultipleCommandsError,
     PolicyPendingError,
     UnresolvedFreshnessPolicy,
     Velocity,
@@ -247,7 +246,15 @@ class PendingDecisionPropagationTests(unittest.TestCase):
         capture.assert_closed(self)
         self.assertEqual(capture.sim.counter.generated, 0)
 
-    def test_d5_multiple_commands_error_propagates_and_closes(self):
+    def test_pending_errors_are_not_converted_to_an_exit_status(self):
+        with self.assertRaises(PolicyPendingError):
+            run_from_config(external_config(), max_cycles=1, freshness_policy=UnresolvedFreshnessPolicy())
+
+
+class D5LatestCommandWinsTests(unittest.TestCase):
+    """D5 (latest Command wins, confirmed by Aila): several Commands in one cycle."""
+
+    def test_d5_several_commands_in_one_cycle_do_not_end_the_run(self):
         server, port = listening_server(self)
         capture = Capture(self)
         peers = []
@@ -260,13 +267,12 @@ class PendingDecisionPropagationTests(unittest.TestCase):
                 select.select(capture.sim.connection_a.watch_sockets(), [], [], GUARD)
 
         self.addCleanup(lambda: [s.close() for s in peers])
-        with self.assertRaises(MultipleCommandsError):
-            run_from_config(external_connect_to(port), max_cycles=5, freshness_policy=CallbackPolicy(hook))
+        status = run_from_config(
+            external_connect_to(port), max_cycles=5, freshness_policy=CallbackPolicy(hook)
+        )
+        self.assertEqual(status, EXIT_OK)
+        self.assertEqual(capture.sim.selector.commands_superseded, 1)
         capture.assert_closed(self)
-
-    def test_pending_errors_are_not_converted_to_an_exit_status(self):
-        with self.assertRaises(PolicyPendingError):
-            run_from_config(external_config(), max_cycles=1, freshness_policy=UnresolvedFreshnessPolicy())
 
 
 # ------------------------------------------------------------ overrides
