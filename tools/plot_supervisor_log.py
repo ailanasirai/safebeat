@@ -15,6 +15,17 @@ example ``decision_us``, ``period_us``, ``prop_seq``, ``prop_age_us``, or any
 future ones) are accepted in any position and ignored. Duplicate column names
 and missing required columns are rejected.
 
+The ``verdict`` column is validated (0 V_OK, 1 V_CLAMPED, 2 V_STOP_KEEPOUT,
+3 V_HOLD_LATE, 4 V_HOLD_LOST, as in ``src/supervisor_main.c``; any other value
+is rejected) but it is not currently visualized: neither graph marks clamped,
+stopped or held cycles. Verdict 3 or 4 therefore does not change either graph,
+including the "final x" label of a run that was held for many cycles.
+
+The output file names above are fixed. Plotting a second scenario into the same
+``--output-dir`` overwrites the first scenario's graphs, so give each scenario
+its own directory, for example ``--output-dir output/s3`` and
+``--output-dir output/s4``.
+
 The keep-out counts use the recorded ``in_keepout`` column. They are never
 recomputed from ``arm_x`` / ``arm_y``: the CSV rounds positions to 4 decimals,
 so a point just outside the zone edge can print as exactly on it.
@@ -50,7 +61,8 @@ KEEPOUT_PNG = "supervisor_keepout_cycles.png"
 COLUMNS = ("cycle", "t_ms", "arm_x", "arm_y", "in_keepout", "verdict", "vx_sent", "vy_sent")
 _INT_COLUMNS = ("cycle", "t_ms", "in_keepout", "verdict")
 _FLOAT_COLUMNS = ("arm_x", "arm_y", "vx_sent", "vy_sent")
-_ALLOWED = {"in_keepout": (0, 1), "verdict": (0, 1, 2)}  # verdict: V_OK, V_CLAMPED, V_STOP_KEEPOUT
+# verdict: V_OK, V_CLAMPED, V_STOP_KEEPOUT, V_HOLD_LATE, V_HOLD_LOST (enum in src/supervisor_main.c)
+_ALLOWED = {"in_keepout": (0, 1), "verdict": (0, 1, 2, 3, 4)}
 
 # Keep-out rectangle (x_min, x_max, y_min, y_max): KO_* in src/supervisor_main.c.
 # Drawn on the trajectory plot only; never used to compute keep-out counts.

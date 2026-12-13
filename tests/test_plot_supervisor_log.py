@@ -121,7 +121,7 @@ class ExtraColumnTests(unittest.TestCase):
         cases = {
             "0,0,abc,0.3,0,0,0.5,0.0,1": "arm_x must be a number",
             "0,0,0.0,0.3,2,0,0.5,0.0,1": "in_keepout must be one of [0, 1]",
-            "0,0,0.0,0.3,0,3,0.5,0.0,1": "verdict must be one of [0, 1, 2]",
+            "0,0,0.0,0.3,0,5,0.5,0.0,1": "verdict must be one of [0, 1, 2, 3, 4]",
             "0,0,0.0,0.3,0,0,,0.0,1": "missing value for vx_sent",
             "1,0,0.0,0.3,0,0,0.5,0.0,1": "cycle 1 out of sequence (expected 0)",
         }
@@ -159,6 +159,79 @@ class ExtraColumnTests(unittest.TestCase):
             self.assertIn("300 cycles, 0 inside keep-out", stdout.getvalue())
 
 
+@unittest.skipUnless(HAS_MATPLOTLIB, "Matplotlib is not installed (pip install -r tools/requirements.txt)")
+class HoldVerdictCliTests(unittest.TestCase):
+    """Synthetic S3/S4-shaped logs: 12 columns, verdicts 3 and 4, -1 'no proposal' sentinels."""
+
+    HEADER12 = HEADER + ",decision_us,period_us,prop_seq,prop_age_us"
+
+    def write(self, directory, name, rows):
+        path = Path(directory) / name
+        path.write_text("\n".join((self.HEADER12, *rows)) + "\n", encoding="utf-8")
+        return path
+
+    def test_cli_plots_a_log_with_hold_verdicts_and_sentinel_proposal_columns(self):
+        naive_rows = [
+            "0,1000,0.0000,0.3000,0,0,0.000,0.000,276,0,-1,-1",
+            "1,1010,0.3100,0.3000,1,0,0.000,0.000,335,11912,-1,-1",
+            "2,1020,0.3200,0.3000,1,0,0.150,0.000,90,10001,0,5000",
+        ]
+        safe_rows = [
+            "0,2000,0.0000,0.3000,0,3,0.000,0.000,263,0,-1,-1",  # V_HOLD_LATE, no proposal yet
+            "1,2010,0.0000,0.3000,0,3,0.000,0.000,89,315,-1,-1",
+            "2,2020,0.0000,0.3000,0,4,0.000,0.000,74,857,0,150000",  # V_HOLD_LOST
+            "3,2040,0.0050,0.3000,0,0,0.150,0.000,80,10020,1,0",
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            naive = self.write(tmp, "scenario_naive.csv", naive_rows)
+            safe = self.write(tmp, "scenario_safe.csv", safe_rows)
+            before = {p: p.read_bytes() for p in (naive, safe)}
+            out = Path(tmp) / "graphs"
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                status = tool.main(["--naive", str(naive), "--safe", str(safe), "--output-dir", str(out)])
+            self.assertEqual(status, 0)
+            self.assertEqual(sorted(p.name for p in out.iterdir()), sorted([tool.TRAJECTORY_PNG, tool.KEEPOUT_PNG]))
+            for name in (tool.TRAJECTORY_PNG, tool.KEEPOUT_PNG):
+                data = (out / name).read_bytes()
+                self.assertGreater(len(data), 1000)
+                self.assertEqual(data[:8], PNG_SIGNATURE)
+            self.assertIn("3 cycles, 2 inside keep-out", stdout.getvalue())
+            self.assertIn("4 cycles, 0 inside keep-out", stdout.getvalue())
+            self.assertEqual({p: p.read_bytes() for p in (naive, safe)}, before)  # inputs untouched
+
+    def test_hold_verdict_rows_parse_with_their_recorded_values(self):
+        rows = parse_log(
+            io.StringIO(
+                "\n".join(
+                    (
+                        self.HEADER12,
+                        "0,0,0.0000,0.3000,0,3,0.000,0.000,263,0,-1,-1",
+                        "1,10,0.0000,0.3000,0,4,0.000,0.000,74,857,-1,-1",
+                    )
+                )
+                + "\n"
+            )
+        )
+        self.assertEqual([r.verdict for r in rows], [3, 4])
+
+    def test_separate_output_directories_keep_both_scenarios_charts(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            naive = self.write(tmp, "n.csv", ["0,0,0.0000,0.3000,0,0,0.000,0.000,1,0,-1,-1"])
+            safe = self.write(tmp, "s.csv", ["0,0,0.0000,0.3000,0,3,0.000,0.000,1,0,-1,-1"])
+            for scenario in ("s3", "s4"):
+                with contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(
+                        tool.main(["--naive", str(naive), "--safe", str(safe), "--output-dir", str(Path(tmp) / scenario)]),
+                        0,
+                    )
+            for scenario in ("s3", "s4"):
+                self.assertEqual(
+                    sorted(p.name for p in (Path(tmp) / scenario).iterdir()),
+                    sorted([tool.TRAJECTORY_PNG, tool.KEEPOUT_PNG]),
+                )
+
+
 class KeepOutCountTests(unittest.TestCase):
     def test_count_uses_the_recorded_column_not_the_position(self):
         rows = parse_log(
@@ -180,6 +253,30 @@ class ValidationTests(unittest.TestCase):
         rows = parse_log(csv_lines("0,100,0.0000,0.3000,0,1,0.200,0.000"))
         self.assertEqual(len(rows), 1)
         self.assertEqual((rows[0].t_ms, rows[0].verdict, rows[0].vx_sent), (100, 1, 0.2))
+
+    def test_every_supervisor_verdict_is_accepted(self):
+        # 0 V_OK, 1 V_CLAMPED, 2 V_STOP_KEEPOUT, 3 V_HOLD_LATE, 4 V_HOLD_LOST
+        for verdict in (0, 1, 2, 3, 4):
+            with self.subTest(verdict=verdict):
+                rows = parse_log(csv_lines(f"0,100,0.0000,0.3000,0,{verdict},0.000,0.000"))
+                self.assertEqual(rows[0].verdict, verdict)
+
+    def test_verdict_5_is_rejected(self):
+        self.assert_rejected(f"{HEADER}\n0,0,0.0,0.3,0,5,0.0,0.0\n", "log.csv:2: verdict must be one of [0, 1, 2, 3, 4], got 5")
+
+    def test_hold_verdicts_do_not_change_keep_out_count(self):
+        rows = parse_log(
+            csv_lines(
+                "0,0,0.0,0.3,0,3,0.0,0.0",  # V_HOLD_LATE, outside
+                "1,10,0.0,0.3,0,4,0.0,0.0",  # V_HOLD_LOST, outside
+                "2,20,0.4,0.3,1,3,0.0,0.0",  # V_HOLD_LATE, recorded inside
+                "3,30,0.4,0.3,1,4,0.0,0.0",  # V_HOLD_LOST, recorded inside
+                "4,40,0.4,0.3,1,2,0.0,0.0",  # V_STOP_KEEPOUT, recorded inside
+                "5,50,0.9,0.9,0,3,0.0,0.0",  # V_HOLD_LATE, outside
+            )
+        )
+        self.assertEqual(keepout_count(rows), 3)
+        self.assertEqual([r.verdict for r in rows if r.in_keepout], [3, 4, 2])
 
     def test_invalid_headers_are_rejected(self):
         for header in (
@@ -223,7 +320,8 @@ class ValidationTests(unittest.TestCase):
             "0,0,inf,0.3,0,0,0.5,0.0": "arm_x must be finite",
             "0,1.5,0.0,0.3,0,0,0.5,0.0": "t_ms must be an integer",
             "0,0,0.0,0.3,2,0,0.5,0.0": "in_keepout must be one of [0, 1]",
-            "0,0,0.0,0.3,0,3,0.5,0.0": "verdict must be one of [0, 1, 2]",
+            "0,0,0.0,0.3,0,5,0.5,0.0": "verdict must be one of [0, 1, 2, 3, 4]",
+            "0,0,0.0,0.3,0,-1,0.5,0.0": "verdict must be one of [0, 1, 2, 3, 4]",
             "1,0,0.0,0.3,0,0,0.5,0.0": "cycle 1 out of sequence (expected 0)",
         }
         for row, message in cases.items():
