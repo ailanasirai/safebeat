@@ -1,0 +1,2 @@
+# Visualization tool only (tools/plot_supervisor_log.py). The simulator needs no packages.
+matplotlib>=3.8
