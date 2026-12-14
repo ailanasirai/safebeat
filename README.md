@@ -1,5 +1,7 @@
 # safebeat
 
+![SafeBeat — QNX Safety Supervisor](docs/banner.png)
+
 **SafeBeat** is a safety layer for an AI-assisted, simulated medical robot running on QNX 8.0. A small, trusted supervisor checks every AI movement command against a written safety contract and never waits for the AI. If the AI is late, unsafe or unavailable, the supervisor forces a safe state.
 
 > **SafeBeat is a simulation prototype built for the QNX Global Hackathon 2026 (Robotics & Medical).** No real patient, robot or medical device is involved. It is not a medical device and makes no clinical, safety or certification claim. Recorded QNX results are in [Results](#results). The monitoring dashboard has a mock demo mode and a recorded-run replay mode; it is not connected to live QNX telemetry.
@@ -76,7 +78,7 @@ It has two modes: a mock demo driven by deterministic mock telemetry, and a repl
 |---|---|
 | Dashboard | Node.js 20 or newer and npm. The dev-only browser checks also need Node.js 22+ and Chrome or Chromium |
 | Simulator | Python 3 (standard library only); `pytest` is optional for running its tests |
-| Supervisor | QNX SDP 8.0 and a QNX 8.0 target. The recorded results used a QNX 8.0 VM in VMware. *Setup details to be added by Aila* |
+| Supervisor | QNX SDP 8.0 and a QNX 8.0 target. The recorded results used a QNX 8.0 VM in VMware. See [Build and run on QNX](#build-and-run-on-qnx) |
 
 ### Running the dashboard
 
@@ -98,11 +100,57 @@ Configuration, the demo sequence and the browser checks are described in [dashbo
 
 ### Running the simulator
 
-See the [Simulator](#simulator) section below and [docs/simulator-integration.md](docs/simulator-integration.md#running-the-simulator). The simulator has no command-line interface yet. It is started from Python through `run_from_config()` with a fully specified configuration mapping. Hosts, ports and connection roles are not decided yet.
+See the [Simulator](#simulator) section below and [docs/simulator-integration.md](docs/simulator-integration.md#running-the-simulator). The simulator has no command-line interface yet. It is started from Python through `run_from_config()` with a fully specified configuration mapping. For the recorded QNX runs, `src/run_sim.py` supplies that mapping; see [Build and run on QNX](#build-and-run-on-qnx).
 
-### QNX supervisor: build and run
+### Build and run on QNX
 
-> **Placeholder for Aila.** Add the QNX SDP 8.0 / VMware target setup and the build and run commands for `supervisor.c`, `safety.c` and `compare.c`. Also add how the supervisor connects to the simulator on Connections A and P.
+Setup used: QNX SDP 8.0 (`C:\qnx800`) on a Windows host, QNX 8.0 x86_64 VM in VMware Workstation, Python 3 on the host. The supervisor host IP `192.168.40.1` is hard-coded in `src/supervisor_main.c`, change it if your VM network is different.
+
+1. Build the supervisor (Windows cmd)
+
+```bat
+C:\qnx800\qnxsdp-env.bat
+cd src
+qcc -V gcc_ntox86_64 supervisor_main.c -o supervisor_main -lsocket -lm
+```
+
+2. Copy it to the VM (one line)
+
+```sh
+scp -O -o Ciphers=aes128-ctr -o MACs=hmac-sha2-256 supervisor_main root@<VM_IP>:/tmp/supervisor_main
+```
+
+3. Start the simulator and planner on the host (two terminals, in `src`)
+
+```sh
+python run_sim.py --no-d5-patch --external
+python planner.py
+```
+
+4. Run the supervisor on the VM (safe or naive, 300 cycles, with planner)
+
+```sh
+/tmp/supervisor_main safe 300 planner
+/tmp/supervisor_main naive 300 planner
+```
+
+The CSV log is written to `/tmp/safebeat_<mode>.csv`. Copy it back with `scp`.
+
+**Fault scenarios**
+
+S2 CPU flood on the VM: `for i in 1 2 3 4; do (while true; do :; done) & done`, run the supervisor, then `kill %1 %2 %3 %4`
+
+S3 slow AI: `python planner.py --delay-ms 200`
+
+S4 AI killed: `python planner.py --exit-after-ms 1500`
+
+Note: the host firewall must allow the VM to reach ports 5000 and 5001. We turned the Windows firewall off only during the tests and back on afterwards.
+
+**Plot a comparison**
+
+```sh
+python tools/plot_supervisor_log.py --naive results/s3_naive.csv --safe results/s3_safe.csv --output-dir output/s3
+```
 
 ### Integration and message formats
 
@@ -170,7 +218,7 @@ Decision time is the time the supervisor spent deciding on a command within one 
 **Interpretation.**
 - In every scenario the naive design drove the arm into the keep-out zone, and SafeBeat recorded 0 keep-out cycles. This is an experimental observation from one run per scenario, not proof of guaranteed safety.
 - SafeBeat did not consistently meet the nominal 10 ms control period. Its maximum recorded period ranged from 23.881 ms (S4) to 69.302 ms (S3). The naive design also exceeded 10 ms in every scenario.
-- Under the S2 CPU flood, mean decision time increased for both designs: naive from 0.136 ms (S1) to 8.761 ms, SafeBeat from 0.150 ms (S1) to 8.520 ms. The naive design's maximum period reached 167.295 ms, against 43.760 ms for SafeBeat.
+- Under the S2 CPU flood, SafeBeat kept the arm out of the keep-out zone (0/300) but did not consistently hold the nominal 10 ms period. Mean decision time increased for both designs: naive from 0.136 ms (S1) to 8.761 ms, SafeBeat from 0.150 ms (S1) to 8.520 ms. The naive design's maximum period reached 167.295 ms, against 43.760 ms for SafeBeat.
 - In S3 and S4, the SafeBeat logs show the supervisor holding the arm instead of applying late or missing AI commands. In S3, 223 of 300 cycles have verdict 3 (`V_HOLD_LATE`). In S4, 158 cycles have verdict 4 (`V_HOLD_LOST`) and 1 has verdict 3. The naive logs record verdict 0 (`V_OK`) in every cycle.
 
 **Source data:**
