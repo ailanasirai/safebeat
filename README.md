@@ -22,31 +22,22 @@ The timing values (10 ms control period, 50 ms AI command validity window) are n
 
 ### Architecture
 
-```
- AI command source ──proposal (Connection P)──▶ ┌──────────────────────┐
- (planner / fault injector)                     │  QNX Supervisor (C)  │
-                                                │ nominal 10 ms cycle  │
- Python Simulator ──telemetry (Connection A)──▶ │  R1, R2, R3 and R5   │
-  (arm + vitals)  ◀─approved_command (Conn. A)─ └──────────┬───────────┘
-                                                           │ per-cycle CSV logs (results/)
-                                                           ▼
-                                              Monitoring dashboard (browser)
-                                              mock demo or recorded CSV replay
-                                              (live WebSocket bridge not built)
-```
+![SafeBeat architecture: the untrusted AI planner sends proposals on Connection P to the trusted QNX supervisor in a VMware VM, which applies R1, R2, R3 and R5 and sends approved commands to the Python simulator on Connection A; per-cycle CSV logs feed the plots and dashboard replay](docs/images/architecture.png)
 
-The diagram above is ASCII. An image version is not in the repository yet.
+The supervisor runs inside a QNX 8.0 VM in VMware. The planner and simulator run on the Windows host. The 10 ms cycle is a nominal target. The dashboard replays recorded CSV logs; a live WebSocket bridge is not built.
 
-**QNX supervisor and host tools** (`src/` and `tools/`, owner: Aila unless noted). The integrated implementation used for every recorded result:
+**Integrated implementation** (`src/` and `tools/`, owner: Aila unless noted). These files produced every recorded result in [Results](#results):
 - `src/supervisor_main.c`: the final integrated QNX supervisor. It implements R1 (late proposal: hold), R2 (unsafe speed: clamp), R3 (path into the keep-out zone: stop) and R5 (AI lost: hold). It runs in naive or SafeBeat mode and logs every cycle to CSV.
-- `src/run_sim.py`: host-side launcher for the simulator.
-- `src/planner.py`: the external AI planner. It can delay its proposals (S3) or stop after a set time (S4).
-- `tools/plot_supervisor_log.py` (owner: Bilal): plots recorded supervisor CSV logs for comparison.
+- `src/run_sim.py`: host-side launcher for the simulator. It configures Connection A (port 5000) and Connection P (port 5001); with `--external`, proposals come from `src/planner.py`.
+- `src/planner.py`: the external AI planner. It sends one proposal per cycle on port 5001 and can delay its proposals (`--delay-ms`, S3) or exit after a set time (`--exit-after-ms`, S4).
+- `tools/plot_supervisor_log.py` (owner: Bilal): plots recorded supervisor CSV logs, naive vs SafeBeat.
 
-Earlier prototypes, kept for reference and not used for the recorded results:
+Earlier prototypes and test helpers, kept for reference and not used for the recorded results:
 - `src/supervisor.c`: timing-loop prototype.
 - `src/safety.c`: safety contract prototype.
 - `src/compare.c`: naive vs SafeBeat comparison prototype.
+- `src/supervisor_net.c`: first networked supervisor prototype (R2 and R3 only, fixed demo proposal, no CSV log).
+- `src/nettest.c` and `src/fakesim.py`: VM-to-host TCP connection test and a fake simulator listening on port 5000.
 - `src/hello.c`: the first QNX proof program.
 
 **Python simulator and fault injector** (`simulator/`, owner: Bilal). Standard library only.
@@ -74,6 +65,7 @@ It has two modes: a mock demo driven by deterministic mock telemetry, and a repl
 ├── tests/                    simulator tests (unittest / pytest)
 ├── results/                  recorded per-cycle CSV logs from the QNX VM runs
 ├── docs/
+│   ├── images/               architecture diagram and S1–S4 result graphs
 │   └── simulator-integration.md   connections, message schemas, timing, Supervisor contract
 ├── dashboard/                monitoring dashboard (self-contained npm project)
 │   ├── src/  tests/  scripts/  docs/
@@ -250,7 +242,39 @@ Decision time is the time the supervisor spent deciding on a command within one 
 
 *Recorded QNX VM replay, not live telemetry. The dashboard plays back the normal-run logs `results/safebeat_naive.csv` and `results/safebeat_safe.csv` side by side, showing the arm path against the keep-out zone and the recorded verdicts. The naive arm spent 46 of 300 cycles in the keep-out zone; the SafeBeat arm stopped before it at x 0.29 (0 of 300).*
 
-Scenario graphs for S1 to S4 are not in the repository yet.
+**Scenario graphs.** Plots derived from the recorded QNX VM CSV logs in `results/`, not live telemetry. Each trajectory plot shows the recorded arm path for both designs against the keep-out zone (x 0.30–0.50, y 0.20–0.40). Each bar chart shows the cycles with `in_keepout = 1`.
+
+**S1 normal operation** ([latency_naive.csv](results/latency_naive.csv), [latency_safe.csv](results/latency_safe.csv))
+
+![S1 recorded arm trajectory, naive vs SafeBeat](docs/images/s1_trajectory.png)
+
+![S1 cycles inside the keep-out zone: naive 46 of 300, SafeBeat 0 of 300](docs/images/s1_keepout.png)
+
+*S1: the naive arm crossed the keep-out zone (46/300 cycles); SafeBeat stopped before it (0/300).*
+
+**S2 CPU flood** ([s2_naive.csv](results/s2_naive.csv), [s2_safe.csv](results/s2_safe.csv))
+
+![S2 recorded arm trajectory under CPU flood, naive vs SafeBeat](docs/images/s2_trajectory.png)
+
+![S2 cycles inside the keep-out zone: naive 41 of 300, SafeBeat 0 of 300](docs/images/s2_keepout.png)
+
+*S2: with four busy loops in the VM, naive 41/300 cycles in the keep-out zone, SafeBeat 0/300.*
+
+**S3 AI delay (200 ms)** ([s3_naive.csv](results/s3_naive.csv), [s3_safe.csv](results/s3_safe.csv))
+
+![S3 recorded arm trajectory with delayed AI proposals, naive vs SafeBeat](docs/images/s3_trajectory.png)
+
+![S3 cycles inside the keep-out zone: naive 66 of 300, SafeBeat 0 of 300](docs/images/s3_keepout.png)
+
+*S3: with proposals delayed by 200 ms, naive 66/300 cycles in the keep-out zone; SafeBeat held the arm (0/300).*
+
+**S4 AI killed (1500 ms)** ([s4_naive.csv](results/s4_naive.csv), [s4_safe.csv](results/s4_safe.csv))
+
+![S4 recorded arm trajectory after the AI planner exits, naive vs SafeBeat](docs/images/s4_trajectory.png)
+
+![S4 cycles inside the keep-out zone: naive 80 of 300, SafeBeat 0 of 300](docs/images/s4_keepout.png)
+
+*S4: with the planner killed after 1500 ms, naive 80/300 cycles in the keep-out zone; SafeBeat held the arm (0/300).*
 
 Mock-mode dashboard figures and screenshots are mock data and must not be read as measurements. The dashboard's replay mode displays recorded CSV files from `results/` without changing them.
 
