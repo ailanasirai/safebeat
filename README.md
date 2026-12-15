@@ -22,24 +22,23 @@ The timing values (10 ms control period, 50 ms AI command validity window) are n
 
 ### Architecture
 
-```
- AI command source ──proposal (Connection P)──▶ ┌──────────────────────┐
- (planner / fault injector)                     │  QNX Supervisor (C)  │
-                                                │ nominal 10 ms cycle  │
- Python Simulator ──telemetry (Connection A)──▶ │  R1–R3 implemented   │
-  (arm + vitals)  ◀─approved_command (Conn. A)─ └──────────┬───────────┘
-                                                           │ per-cycle CSV logs (results/)
-                                                           ▼
-                                              Monitoring dashboard (browser)
-                                              mock demo or recorded CSV replay
-                                              (live WebSocket bridge not built)
-```
+![SafeBeat architecture: the untrusted AI planner sends proposals on Connection P to the trusted QNX supervisor in a VMware VM, which applies R1, R2, R3 and R5 and sends approved commands to the Python simulator on Connection A; per-cycle CSV logs feed the plots and dashboard replay](docs/images/architecture.png)
 
-**QNX supervisor** (`src/`, C, owner: Aila). The trusted core.
-- `supervisor.c` runs the timing loop (nominal 10 ms period).
-- `safety.c` implements rules R1 (late command: stop), R2 (unsafe speed: clamp) and R3 (planned path through the keep-out zone: stop).
-- `compare.c` replays the naive design against the SafeBeat design.
-- `hello.c` is the first QNX proof program.
+The supervisor runs inside a QNX 8.0 VM in VMware. The planner and simulator run on the Windows host. The 10 ms cycle is a nominal target. The dashboard replays recorded CSV logs; a live WebSocket bridge is not built.
+
+**Integrated implementation** (`src/` and `tools/`, owner: Aila unless noted). These files produced every recorded result in [Results](#results):
+- `src/supervisor_main.c`: the final integrated QNX supervisor. It implements R1 (late proposal: hold), R2 (unsafe speed: clamp), R3 (path into the keep-out zone: stop) and R5 (AI lost: hold). It runs in naive or SafeBeat mode and logs every cycle to CSV.
+- `src/run_sim.py`: host-side launcher for the simulator. It configures Connection A (port 5000) and Connection P (port 5001); with `--external`, proposals come from `src/planner.py`.
+- `src/planner.py`: the external AI planner. It sends one proposal per cycle on port 5001 and can delay its proposals (`--delay-ms`, S3) or exit after a set time (`--exit-after-ms`, S4).
+- `tools/plot_supervisor_log.py` (owner: Bilal): plots recorded supervisor CSV logs, naive vs SafeBeat.
+
+Earlier prototypes and test helpers, kept for reference and not used for the recorded results:
+- `src/supervisor.c`: timing-loop prototype.
+- `src/safety.c`: safety contract prototype.
+- `src/compare.c`: naive vs SafeBeat comparison prototype.
+- `src/supervisor_net.c`: first networked supervisor prototype (R2 and R3 only, fixed demo proposal, no CSV log).
+- `src/nettest.c` and `src/fakesim.py`: VM-to-host TCP connection test and a fake simulator listening on port 5000.
+- `src/hello.c`: the first QNX proof program.
 
 **Python simulator and fault injector** (`simulator/`, owner: Bilal). Standard library only.
 - It moves a simulated arm only by Supervisor-approved Commands and streams telemetry: arm position, heart rate and SpO₂.
@@ -60,11 +59,13 @@ It has two modes: a mock demo driven by deterministic mock telemetry, and a repl
 .
 ├── README.md                 this file
 ├── LICENSE                   MIT
-├── src/                      QNX supervisor sources (C)
+├── src/                      QNX supervisor (C), simulator launcher and planner (Python)
+├── tools/                    recorded CSV plotting tool
 ├── simulator/                Python simulator and fault injector
 ├── tests/                    simulator tests (unittest / pytest)
 ├── results/                  recorded per-cycle CSV logs from the QNX VM runs
 ├── docs/
+│   ├── images/               architecture diagram and S1–S4 result graphs
 │   └── simulator-integration.md   connections, message schemas, timing, Supervisor contract
 ├── dashboard/                monitoring dashboard (self-contained npm project)
 │   ├── src/  tests/  scripts/  docs/
@@ -148,7 +149,10 @@ Note: the host firewall must allow the VM to reach ports 5000 and 5001. We turne
 
 **Plot a comparison**
 
+Install Matplotlib first:
+
 ```sh
+python -m pip install -r tools/requirements.txt
 python tools/plot_supervisor_log.py --naive results/s3_naive.csv --safe results/s3_safe.csv --output-dir output/s3
 ```
 
@@ -162,18 +166,20 @@ python tools/plot_supervisor_log.py --naive results/s3_naive.csv --safe results/
 | A (arm link) | `approved_command` | Supervisor → Simulator |
 | P (proposal link) | `proposal` | AI command source → Supervisor |
 
+- In the recorded setup, Connection A uses port 5000 and Connection P uses port 5001 (see [Build and run on QNX](#build-and-run-on-qnx)).
 - Messages are JSON Lines (protocol version 1). Every message has a `type` field.
 - A Proposal is never applied to the arm. Only an `approved_command` moves it.
 - Exact schemas, timing values and the Supervisor contract are in the integration note.
 
 **Approved but not yet implemented:**
 - **Bridge:** a host-side WebSocket bridge between the supervisor's metrics output and the dashboard. Browsers cannot read the TCP JSON Lines links directly. The bridge is needed only for live telemetry; the recorded replay reads the CSV files and does not use it.
+- **R4 and telemetry freshness:** the integrated supervisor does not yet enforce R4 (abnormal vitals) or check telemetry freshness. See [Limitations](#limitations).
 
 **Still to agree before the dashboard can show live data:**
 - **Metrics schema:** loop period, execution duration, AI latency, deadline misses, naive vs SafeBeat, and their publish rate.
 - **Session handshake:** a bridge handshake that authorizes a telemetry session, with strictly increasing connection ids.
 - **Fault commands:** how fault commands are acknowledged, and the timeout to use.
-- **Units and geometry:** the keep-out geometry and units. `safety.c` uses a rectangle; the dashboard mock uses a circle.
+- **Units and geometry:** the keep-out geometry and units. The supervisor (`supervisor_main.c`) uses a rectangle; the dashboard mock uses a circle.
 
 The dashboard's provisional side of this contract is documented in `dashboard/src/domain/ordering.ts` and `dashboard/README.md`.
 
@@ -187,7 +193,7 @@ The dashboard's provisional side of this contract is documented in `dashboard/sr
 | S4 AI killed (1500 ms) | QNX / AI side | Safe stop, then recovery |
 | R2 out-of-range command | Simulator fault injector | Supervisor clamps or rejects |
 | R3 keep-out path | Simulator fault injector | Supervisor stops before the patient zone |
-| R4 abnormal vitals | Simulator fault injector | Defined by the Supervisor contract |
+| R4 abnormal vitals | Simulator fault injector | Defined by the Supervisor contract; not yet enforced by the integrated supervisor |
 
 The measured outcomes of S1 to S4 are in [Results](#results). The dashboard's mock demo mode also plays S1 to S4 with **mock** data for presentation (`cd dashboard && npm run dev`); those values are not measurements.
 
@@ -230,6 +236,46 @@ Decision time is the time the supervisor spent deciding on a command within one 
 | S3 | [results/s3_naive.csv](results/s3_naive.csv) | [results/s3_safe.csv](results/s3_safe.csv) |
 | S4 | [results/s4_naive.csv](results/s4_naive.csv) | [results/s4_safe.csv](results/s4_safe.csv) |
 
+**Recorded replay in the dashboard:**
+
+![Dashboard replaying recorded QNX VM runs, naive vs SafeBeat](dashboard/docs/screenshots/replay-recorded-qnx.png)
+
+*Recorded QNX VM replay, not live telemetry. The dashboard plays back the normal-run logs `results/safebeat_naive.csv` and `results/safebeat_safe.csv` side by side, showing the arm path against the keep-out zone and the recorded verdicts. The naive arm spent 46 of 300 cycles in the keep-out zone; the SafeBeat arm stopped before it at x 0.29 (0 of 300).*
+
+**Scenario graphs.** Plots derived from the recorded QNX VM CSV logs in `results/`, not live telemetry. Each trajectory plot shows the recorded arm path for both designs against the keep-out zone (x 0.30–0.50, y 0.20–0.40). Each bar chart shows the cycles with `in_keepout = 1`.
+
+**S1 normal operation** ([latency_naive.csv](results/latency_naive.csv), [latency_safe.csv](results/latency_safe.csv))
+
+![S1 recorded arm trajectory, naive vs SafeBeat](docs/images/s1_trajectory.png)
+
+![S1 cycles inside the keep-out zone: naive 46 of 300, SafeBeat 0 of 300](docs/images/s1_keepout.png)
+
+*S1: the naive arm crossed the keep-out zone (46/300 cycles); SafeBeat stopped before it (0/300).*
+
+**S2 CPU flood** ([s2_naive.csv](results/s2_naive.csv), [s2_safe.csv](results/s2_safe.csv))
+
+![S2 recorded arm trajectory under CPU flood, naive vs SafeBeat](docs/images/s2_trajectory.png)
+
+![S2 cycles inside the keep-out zone: naive 41 of 300, SafeBeat 0 of 300](docs/images/s2_keepout.png)
+
+*S2: with four busy loops in the VM, naive 41/300 cycles in the keep-out zone, SafeBeat 0/300.*
+
+**S3 AI delay (200 ms)** ([s3_naive.csv](results/s3_naive.csv), [s3_safe.csv](results/s3_safe.csv))
+
+![S3 recorded arm trajectory with delayed AI proposals, naive vs SafeBeat](docs/images/s3_trajectory.png)
+
+![S3 cycles inside the keep-out zone: naive 66 of 300, SafeBeat 0 of 300](docs/images/s3_keepout.png)
+
+*S3: with proposals delayed by 200 ms, naive 66/300 cycles in the keep-out zone; SafeBeat held the arm (0/300).*
+
+**S4 AI killed (1500 ms)** ([s4_naive.csv](results/s4_naive.csv), [s4_safe.csv](results/s4_safe.csv))
+
+![S4 recorded arm trajectory after the AI planner exits, naive vs SafeBeat](docs/images/s4_trajectory.png)
+
+![S4 cycles inside the keep-out zone: naive 80 of 300, SafeBeat 0 of 300](docs/images/s4_keepout.png)
+
+*S4: with the planner killed after 1500 ms, naive 80/300 cycles in the keep-out zone; SafeBeat held the arm (0/300).*
+
 Mock-mode dashboard figures and screenshots are mock data and must not be read as measurements. The dashboard's replay mode displays recorded CSV files from `results/` without changing them.
 
 ### Limitations
@@ -241,6 +287,8 @@ Mock-mode dashboard figures and screenshots are mock data and must not be read a
 - **Latency scope:** decision latency is measured inside the supervisor, not as a network round trip.
 - **Firewall:** VM-to-host TCP communication requires a firewall exception.
 - **Dashboard replay:** the dashboard replays recorded runs and is not connected to live QNX telemetry. It currently replays only the original normal-run CSV pair (`results/safebeat_naive.csv` and `results/safebeat_safe.csv`), not the S1 to S4 files above. The WebSocket bridge and live dashboard adapter are not implemented.
+- **R4 not enforced:** the integrated supervisor (`src/supervisor_main.c`) does not check heart rate or SpO₂, so R4 (abnormal vitals) is not implemented.
+- **No telemetry freshness check:** the integrated supervisor does not check how old the simulator's telemetry is. Only AI proposal age is checked (R1).
 - **Simulation only:** no real patients, robot or medical hardware are involved.
 - **No medical claims:** SafeBeat is not a medical device and makes no medical certification or clinical safety claim. The prototype uses the free QNX SDP 8.0, not the safety-certified QNX OS for Safety.
 - **Initial parameters:** timing values, speed limits, keep-out geometry and vitals bands are initial placeholders, tunable and not team-approved clinical or safety limits.
@@ -256,7 +304,7 @@ Host-side Python Simulator and Fault Injector (standard library only, in `simula
 
 `{"type":"telemetry","t_ms":1234,"arm_x":0.12,"arm_y":0.4,"hr":72,"spo2":98}`
 
-There is no command-line interface yet. The entry point is the Python function `run_from_config()` in `simulator/app.py`, which takes an already-parsed configuration mapping. Hosts, ports and connection roles must be supplied in that mapping; none is decided yet.
+There is no command-line interface yet. The entry point is the Python function `run_from_config()` in `simulator/app.py`, which takes an already-parsed configuration mapping. Hosts, ports and connection roles must be supplied in that mapping. The recorded QNX setup (`src/run_sim.py`) uses port 5000 for Connection A and port 5001 for Connection P.
 
 See [docs/simulator-integration.md](docs/simulator-integration.md) for the connections, message schemas, scenarios, timing values, Supervisor contract, `run_from_config()` arguments and pending decisions.
 
