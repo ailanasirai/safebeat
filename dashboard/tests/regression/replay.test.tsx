@@ -59,7 +59,7 @@ describe('recorded CSV parsing (actual repository files)', () => {
 
   it.each([
     ['missing column', 'cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent\n0,1,0,0,0,0,0', /missing column\(s\) vy_sent/],
-    ['unknown verdict', `${HEADER}\n0,1,0,0,0,3,0,0`, /unknown verdict 3/],
+    ['unknown verdict', `${HEADER}\n0,1,0,0,0,5,0,0`, /unknown verdict 5/],
     ['non-number', `${HEADER}\n0,1,abc,0,0,0,0,0`, /arm_x is not a number/],
     ['bad in_keepout', `${HEADER}\n0,1,0,0,2,0,0,0`, /in_keepout must be 0 or 1/],
     ['cycle not increasing', `${HEADER}\n1,1,0,0,0,0,0,0\n1,2,0,0,0,0,0,0`, /does not increase/],

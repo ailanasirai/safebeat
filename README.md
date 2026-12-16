@@ -313,7 +313,7 @@ What is **not** done or **not** proven:
 - **Transport:** supervisor, simulator and planner talk over TCP sockets. QNX native message passing was not used.
 - **Latency scope:** decision latency is measured inside the supervisor, not as a network round trip.
 - **Firewall:** VM-to-host TCP communication requires a firewall exception.
-- **Dashboard replay:** the dashboard replays recorded runs and is not connected to live QNX telemetry. It currently replays only the original normal-run CSV pair (`results/safebeat_naive.csv` and `results/safebeat_safe.csv`), not the S1 to S4 files above. The WebSocket bridge and live dashboard adapter are not implemented.
+- **Dashboard replay:** the dashboard replays recorded runs and is not connected to live QNX telemetry. It replays the original normal-run CSV pair (`results/safebeat_naive.csv` and `results/safebeat_safe.csv`) and the S3 and S4 pairs (`results/s3_*.csv` and `results/s4_*.csv`). It does not replay the S1 and S2 files. The WebSocket bridge and live dashboard adapter are not implemented.
 - **Simulation only:** no real patients, robot or medical hardware are involved. SafeBeat is not a medical device and makes no certification or clinical safety claim. The prototype uses the free QNX SDP 8.0, not the safety-certified QNX OS for Safety.
 - **Initial parameters:** timing values, speed limits, keep-out geometry and vitals bands are initial placeholders, tunable and not approved clinical or safety limits.
 
@@ -331,7 +331,7 @@ npm run preview   # serve the production build
 The dashboard has two modes, chosen with the buttons at the top of the page:
 
 - **Mock demo (simulated)**, the default: a persistent **MOCK TELEMETRY** banner. All values are scripted illustrations from a seeded mock, not QNX results.
-- **Recorded QNX replay** (or open `http://localhost:5173/#replay`): replays `results/safebeat_naive.csv` and `results/safebeat_safe.csv` side by side. It shows the recorded arm position against the rectangular keep-out zone, the recorded verdict per cycle and the in-keep-out count, all read from the CSV files. It is labelled **RECORDED QNX VM REPLAY: NOT LIVE DATA**. Latency, vitals, AI timing and full supervisor state are not in the CSVs and are not shown.
+- **Recorded QNX replay** (or open `http://localhost:5173/#replay`): replays one recorded pair at a time, naive and SafeBeat side by side. The default is the original pair `results/safebeat_naive.csv` and `results/safebeat_safe.csv`. Buttons under the page title switch to S3 (`#replay/s3`) or S4 (`#replay/s4`). It shows the recorded arm position against the rectangular keep-out zone, the recorded verdict per cycle (including the SafeBeat hold verdicts 3 and 4 in S3 and S4) and the in-keep-out count, all read from the CSV files. It is labelled **RECORDED QNX VM REPLAY: NOT LIVE DATA**. Latency, vitals, AI timing and full supervisor state are not shown. The original CSVs do not record them, and the S3 and S4 CSVs contain related columns (`decision_us`, `period_us`, `prop_seq`, `prop_age_us`) that replay does not read.
 
 ![Dashboard replay of a recorded QNX run (not live data)](dashboard/docs/screenshots/replay-recorded-qnx.png)
 

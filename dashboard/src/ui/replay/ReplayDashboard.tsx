@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { CircleAlert, Film, Pause, Play, RotateCcw } from 'lucide-react';
 import { formatClock } from '@/domain/format';
-import { keepOutSoFar, parseRecordedRun, rowIndexAt, VERDICT_LABEL, type RecordedRun } from '@/domain/recordedRun';
+import { keepOutSoFar, parseRecordedRun, RECORDED_VERDICTS, rowIndexAt, VERDICT_LABEL, type RecordedRun } from '@/domain/recordedRun';
 import { Button } from '../primitives/Button';
 import { Card } from '../primitives/Card';
 import { SERIES } from '../theme';
@@ -13,22 +13,42 @@ export interface ReplaySources {
   safebeat: string;
 }
 
+/** One selectable recorded scenario (the app's registry entries satisfy this shape). */
+export interface ReplayScenarioOption {
+  id: string;
+  label: string;
+  summary: string;
+}
+
 export interface ReplayDashboardProps {
   /** Loads the CSV texts. The app passes the repository results/ loader. */
   load: () => Promise<ReplaySources>;
   /** File names shown to the user. */
   files: { naive: string; safebeat: string };
+  /** Optional scenario picker. Without it the view replays the single pair given by `load`. */
+  scenarios?: readonly ReplayScenarioOption[];
+  scenarioId?: string;
+  onScenarioChange?: (id: string) => void;
 }
 
 type LoadState = { kind: 'loading' } | { kind: 'error'; message: string } | { kind: 'ready'; naive: RecordedRun; safebeat: RecordedRun };
 
 const NOT_RECORDED = ['Control-loop latency and jitter', 'AI response time', 'AI heartbeat', 'Patient vitals (heart rate, SpO₂)', 'Full supervisor state (NORMAL / DEGRADED / SAFE STOP / RECOVER)'];
+/** Items for which a recording that has extra columns (decision_us, period_us, ...) may hold related data that replay does not read. */
+const MAY_HAVE_EXTRA_COLUMNS = new Set(['Control-loop latency and jitter', 'AI response time']);
+
+/** Final totals line. Hold counts appear only when a run has holds, so runs without them read exactly as before. */
+function totalsLine(run: RecordedRun): string {
+  const v = run.totals.verdicts;
+  const holds = [v[3] > 0 ? ` · held late ${v[3]}` : '', v[4] > 0 ? ` · held lost ${v[4]}` : ''].join('');
+  return `${run.totals.cycles} cycles · ${run.totals.inKeepOut} in keep-out · OK ${v[0]} · clamped ${v[1]} · stopped ${v[2]}${holds} · max x ${run.totals.maxX.toFixed(2)}`;
+}
 
 /**
  * Recorded QNX VM replay. Reads only the recorded CSV columns, plays both runs
  * side by side on their own normalised time axis, and never sends commands.
  */
-export function ReplayDashboard({ load, files }: ReplayDashboardProps) {
+export function ReplayDashboard({ load, files, scenarios, scenarioId, onScenarioChange }: ReplayDashboardProps) {
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
 
   useEffect(() => {
@@ -70,6 +90,26 @@ export function ReplayDashboard({ load, files }: ReplayDashboardProps) {
         <p className="text-[11px] text-ink-faint">
           Sources: <code>{files.naive}</code> and <code>{files.safebeat}</code>. Playback only; no commands are sent to the simulator or supervisor.
         </p>
+        {scenarios && scenarios.length > 1 && (
+          <div className="mt-2">
+            <nav aria-label="Recorded scenario" className="flex flex-wrap gap-1" data-testid="scenario-switch">
+              {scenarios.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  aria-pressed={scenarioId === s.id}
+                  onClick={() => onScenarioChange?.(s.id)}
+                  className={`min-h-9 rounded-sm border px-3 text-xs font-medium ${scenarioId === s.id ? 'border-brand/60 bg-brand/10 text-brand' : 'border-line text-ink-muted hover:text-ink'}`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </nav>
+            <p className="mt-1 text-[11px] text-ink-muted" data-testid="scenario-summary">
+              {scenarios.find((s) => s.id === scenarioId)?.summary}
+            </p>
+          </div>
+        )}
       </header>
       {state.kind === 'loading' && <p className="p-4 text-sm text-ink-muted">Loading recorded runs…</p>}
       {state.kind === 'error' && (
@@ -85,6 +125,7 @@ export function ReplayDashboard({ load, files }: ReplayDashboardProps) {
 
 function ReplayView({ naive, safebeat }: { naive: RecordedRun; safebeat: RecordedRun }) {
   const duration = Math.max(naive.durationMs, safebeat.durationMs);
+  const extraColumns = [...new Set([...naive.extraColumns, ...safebeat.extraColumns])];
   const clock = useReplayClock(duration);
   const bounds = useMemo(() => workspaceBounds([naive, safebeat]), [naive, safebeat]);
   const runs = [
@@ -162,7 +203,7 @@ function ReplayView({ naive, safebeat }: { naive: RecordedRun; safebeat: Recorde
               <div className="mt-3 rounded-md border border-line bg-raised px-3 py-2 text-xs" data-testid={`${key}-final`}>
                 <p className="text-[10px] uppercase tracking-wider text-ink-faint">Final run totals (whole recording)</p>
                 <p className="mt-1 font-mono text-ink">
-                  {run.totals.cycles} cycles · {run.totals.inKeepOut} in keep-out · OK {run.totals.verdicts[0]} · clamped {run.totals.verdicts[1]} · stopped {run.totals.verdicts[2]} · max x {run.totals.maxX.toFixed(2)}
+                  {totalsLine(run)}
                 </p>
               </div>
             </Card>
@@ -171,14 +212,21 @@ function ReplayView({ naive, safebeat }: { naive: RecordedRun; safebeat: Recorde
       </div>
 
       <Card title="Not recorded in these runs" testId="replay-not-recorded">
-        <p className="text-xs text-ink-muted">The CSV files contain only cycle, timestamp, arm position, keep-out flag, verdict and the velocity sent. These are not shown in replay mode:</p>
+        {extraColumns.length === 0 ? (
+          <p className="text-xs text-ink-muted">The CSV files contain only cycle, timestamp, arm position, keep-out flag, verdict and the velocity sent. These are not shown in replay mode:</p>
+        ) : (
+          <>
+            <p className="text-xs text-ink-muted">Replay reads only cycle, timestamp, arm position, keep-out flag, verdict and the velocity sent. These recordings also contain the columns {extraColumns.join(', ')}, which replay does not read or display.</p>
+            <p className="mt-1 text-xs text-ink-muted">These are not shown in replay mode:</p>
+          </>
+        )}
         <ul className="mt-2 list-disc pl-5 text-xs text-ink-faint">
           {NOT_RECORDED.map((n) => (
-            <li key={n}>{n}: not recorded</li>
+            <li key={n}>{n}: {extraColumns.length > 0 && MAY_HAVE_EXTRA_COLUMNS.has(n) ? 'not shown (related CSV columns are not read by replay)' : 'not recorded'}</li>
           ))}
         </ul>
-        <p className="mt-2 text-xs text-ink-muted">
-          Verdict codes: 0 = {VERDICT_LABEL[0]}, 1 = {VERDICT_LABEL[1]}, 2 = {VERDICT_LABEL[2]}.
+        <p className="mt-2 text-xs text-ink-muted" data-testid="verdict-legend">
+          Verdict codes: {RECORDED_VERDICTS.map((v) => `${v} = ${VERDICT_LABEL[v]}`).join(', ')}.
         </p>
       </Card>
     </main>

@@ -61,19 +61,20 @@ Results and screenshots go to `docs/screenshots/`.
 - **Frame ordering:** frames are ordered per `sessionId`. A duplicate, older or time-regressing frame is rejected and counted separately from malformed frames, so it never replaces a newer state. A new session id starts a new window. Reset retires the session. See `src/domain/ordering.ts`.
 
 ## Recorded QNX replay mode
-Select **Recorded QNX replay** at the top of the page, or open `/#replay`. It replays the two recorded runs in the repository's `results/` folder, the single source of truth (no copies):
+Select **Recorded QNX replay** at the top of the page, or open `/#replay`. It replays one recorded pair at a time from the repository's `results/` folder, the single source of truth (no copies). Choose the scenario with the buttons under the page title, or open its link directly:
 
-- `results/safebeat_naive.csv` (naive controller)
-- `results/safebeat_safe.csv` (SafeBeat)
+- **Baseline** (default, `/#replay`): `results/safebeat_naive.csv` (naive controller) and `results/safebeat_safe.csv` (SafeBeat)
+- **S3 · slow AI** (`/#replay/s3`): `results/s3_naive.csv` and `results/s3_safe.csv`
+- **S4 · AI killed** (`/#replay/s4`): `results/s4_naive.csv` and `results/s4_safe.csv`
 
-Columns: `cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent`.
+An unknown scenario in the link falls back to the baseline. Required columns: `cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent`, found by name. The S3 and S4 files also carry `decision_us`, `period_us`, `prop_seq` and `prop_age_us`; replay does not read or display them.
 
-- **Loading:** Vite bundles both files as raw text, so they work in `npm run dev` and in the production build. The dev server is allowed to read `../results` only (`vite.config.ts`).
-- **Validation:** each file is checked for required columns, numeric values, `in_keepout` 0/1, verdict 0/1/2, increasing cycle and non-decreasing `t_ms`. A load or parse failure is shown as an error; there is no fallback to mock data.
-- **Display:** both arms are drawn on the same scale against the rectangular keep-out zone (x 0.30–0.50, y 0.20–0.40), with the path so far. Per run, the view shows the current cycle, the recorded verdict (0 = OK, 1 = Speed clamped, 2 = Stopped before the keep-out zone), arm x/y, the original `t_ms`, the keep-out count so far and the final totals for the whole recording.
+- **Loading:** Vite bundles every file as raw text (one lazy chunk per file, loaded when its scenario is selected), so they work in `npm run dev` and in the production build. The dev server is allowed to read `../results` only (`vite.config.ts`).
+- **Validation:** each file is checked for required columns, numeric values, `in_keepout` 0/1, verdict 0 to 4, increasing cycle and non-decreasing `t_ms`. A load or parse failure is shown as an error; there is no fallback to mock data.
+- **Display:** both arms are drawn on the same scale against the rectangular keep-out zone (x 0.30–0.50, y 0.20–0.40), with the path so far. Per run, the view shows the current cycle, the recorded verdict (0 = OK, 1 = Speed clamped, 2 = Stopped before the keep-out zone, 3 = Held: AI command late `V_HOLD_LATE`, 4 = Held: AI link lost `V_HOLD_LOST`), arm x/y, the original `t_ms`, the keep-out count so far and the final totals for the whole recording.
 - **Counts:** keep-out counts come from the recorded `in_keepout` column, never from geometry. Every reached row is counted, including when several rows pass in one screen update. Seeking and Restart recompute them.
 - **Playback:** Play, Pause, Restart, a timeline scrubber and speed 0.25× to 4×. Each run starts at its own first timestamp (elapsed 0) and plays at its recorded pace, including the irregular 20 ms and 50 ms gaps. Playback stops at the end and does not loop.
-- **Honest labelling:** a banner reads **RECORDED QNX VM REPLAY — NOT LIVE DATA** and "One recorded run per controller on VMware. Results are indicative." Latency, vitals, AI response time, heartbeat and full supervisor state are not in the CSVs; they are listed as not recorded and never filled with mock values.
+- **Honest labelling:** a banner reads **RECORDED QNX VM REPLAY — NOT LIVE DATA** and "One recorded run per controller on VMware. Results are indicative." Latency, vitals, AI response time, heartbeat and full supervisor state are not displayed. In the baseline CSVs they are not recorded and are listed as such; the S3 and S4 CSVs have related columns (`decision_us`, `period_us`, `prop_age_us`) that replay does not read, and the page says so. Nothing is filled with mock values. Switching scenario resets playback and the counts.
 - **No commands:** fault and recovery controls are not shown, the mock adapter is not running, and playback never sends commands.
 
 Smoke test (needs Chrome): `node scripts/replay-smoke.mjs http://localhost:5173/ replay.png`.

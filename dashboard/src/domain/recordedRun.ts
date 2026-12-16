@@ -6,18 +6,26 @@
  * (latency, vitals, AI timing, heartbeat and supervisor state are not
  * recorded and are never filled in).
  *
- * CSV columns: cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent
+ * Required CSV columns: cycle,t_ms,arm_x,arm_y,in_keepout,verdict,vx_sent,vy_sent
+ * Columns are found by name. Any other column (for example decision_us, period_us,
+ * prop_seq, prop_age_us in the S3 and S4 recordings) is ignored, listed in
+ * `RecordedRun.extraColumns` and never displayed.
  */
 
 export const RECORDED_COLUMNS = ['cycle', 't_ms', 'arm_x', 'arm_y', 'in_keepout', 'verdict', 'vx_sent', 'vy_sent'] as const;
 
-/** Verdict codes written by the supervisor. Exact meanings only; nothing else is inferred. */
+/** Verdict codes written by the supervisor (src/supervisor_main.c). Exact meanings only; nothing else is inferred. */
 export const VERDICT_LABEL: Record<RecordedVerdict, string> = {
   0: 'OK',
   1: 'Speed clamped',
   2: 'Stopped before the keep-out zone',
+  3: 'Held: AI command late (V_HOLD_LATE)',
+  4: 'Held: AI link lost (V_HOLD_LOST)',
 };
-export type RecordedVerdict = 0 | 1 | 2;
+export type RecordedVerdict = 0 | 1 | 2 | 3 | 4;
+export const RECORDED_VERDICTS: readonly RecordedVerdict[] = [0, 1, 2, 3, 4];
+
+const isRecordedVerdict = (v: number): v is RecordedVerdict => (RECORDED_VERDICTS as readonly number[]).includes(v);
 
 /** Rectangular keep-out zone used by the supervisor (src/safety.c). */
 export const RECORDED_KEEP_OUT = Object.freeze({ xMin: 0.3, xMax: 0.5, yMin: 0.2, yMax: 0.4 });
@@ -39,6 +47,8 @@ export interface RecordedRow {
 
 export interface RecordedRun {
   label: string;
+  /** CSV columns that replay does not read (everything except the required columns). */
+  extraColumns: string[];
   rows: RecordedRow[];
   /** prefixKeepOut[i] = number of rows 0..i with in_keepout = 1. */
   prefixKeepOut: number[];
@@ -70,7 +80,7 @@ export function parseRecordedRun(text: string, label: string): ParseOutcome {
     if (bad) return fail(`line ${i + 1}: ${bad} is not a number`);
     if (!Number.isInteger(values.cycle)) return fail(`line ${i + 1}: cycle is not an integer`);
     if (values.in_keepout !== 0 && values.in_keepout !== 1) return fail(`line ${i + 1}: in_keepout must be 0 or 1`);
-    if (values.verdict !== 0 && values.verdict !== 1 && values.verdict !== 2) return fail(`line ${i + 1}: unknown verdict ${values.verdict}`);
+    if (!isRecordedVerdict(values.verdict)) return fail(`line ${i + 1}: unknown verdict ${values.verdict}`);
     const prev = rows[rows.length - 1];
     if (prev && values.cycle <= prev.cycle) return fail(`line ${i + 1}: cycle ${values.cycle} does not increase`);
     if (prev && values.t_ms < prev.tMs) return fail(`line ${i + 1}: t_ms ${values.t_ms} goes backwards`);
@@ -82,7 +92,7 @@ export function parseRecordedRun(text: string, label: string): ParseOutcome {
       armX: values.arm_x,
       armY: values.arm_y,
       inKeepOut: values.in_keepout === 1,
-      verdict: values.verdict as RecordedVerdict,
+      verdict: values.verdict,
       vxSent: values.vx_sent,
       vySent: values.vy_sent,
     });
@@ -90,7 +100,7 @@ export function parseRecordedRun(text: string, label: string): ParseOutcome {
 
   const prefixKeepOut: number[] = [];
   let count = 0;
-  const verdicts: Record<RecordedVerdict, number> = { 0: 0, 1: 0, 2: 0 };
+  const verdicts: Record<RecordedVerdict, number> = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0 };
   for (const r of rows) {
     if (r.inKeepOut) count += 1;
     prefixKeepOut.push(count);
@@ -102,6 +112,7 @@ export function parseRecordedRun(text: string, label: string): ParseOutcome {
     ok: true,
     run: {
       label,
+      extraColumns: header.filter((h) => h !== '' && !(RECORDED_COLUMNS as readonly string[]).includes(h)),
       rows,
       prefixKeepOut,
       durationMs: rows[rows.length - 1]?.elapsedMs ?? 0,
