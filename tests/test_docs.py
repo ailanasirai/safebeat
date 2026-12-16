@@ -201,9 +201,12 @@ class ReadmeSimulatorSectionTests(unittest.TestCase):
         cls.simulator = section(cls.readme, "Simulator")
 
     def test_unrelated_content_is_preserved(self):
-        # The committed README is the single line "# safebeat". It must stay the first line.
-        self.assertEqual(self.readme.splitlines()[0], "# safebeat")
-        self.assertEqual(re.findall(r"^## .*$", self.readme, re.M), ["## Simulator"])
+        # The README is a full project page. Its title must stay, the Simulator section must appear
+        # exactly once, and the neighbouring sections must not have been removed.
+        self.assertRegex(self.readme, r"(?m)^# SafeBeat[ \t]*$")
+        self.assertEqual(len(re.findall(r"^## Simulator[ \t]*$", self.readme, re.M)), 1)
+        for heading in ("Limitations", "Team and credits", "License"):
+            section(self.readme, heading)
 
     def test_nonexistent_cli_and_port_defaults_are_gone(self):
         for stale in ("python -m simulator", "--host", "--port", "--interval", "--target-x", "--speed", "9000"):
@@ -212,7 +215,7 @@ class ReadmeSimulatorSectionTests(unittest.TestCase):
     def test_telemetry_example_matches_the_encoder(self):
         line = p.encode_telemetry(1234, 0.12, 0.4, 72, 98).decode("utf-8").rstrip("\n")
         self.assertIn(line, self.simulator)
-        example = json.loads(re.search(r"`(\{.*?\})`", self.simulator).group(1))
+        example = json.loads(re.search(r"\{\"type\":\"telemetry\".*?\}", self.simulator).group(0))
         self.assertEqual(example["type"], "telemetry")
         self.assertIs(type(example["hr"]), int)
         self.assertIs(type(example["spo2"]), int)
